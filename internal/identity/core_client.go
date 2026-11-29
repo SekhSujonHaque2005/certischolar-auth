@@ -113,8 +113,16 @@ func (c *coreClient) syncOIDC(ctx context.Context, claims identityClaims, r *htt
 	var res coreUserResponse
 	code, _, err := c.postJSON(ctx, "/internal/v1/auth/oidc-sync", map[string]any{
 		"sub":          claims.Subject,
+		"iss":          claims.Issuer,
 		"email":        claims.Email,
 		"name":         claims.Name,
+		"given_name":   claims.GivenName,
+		"family_name":  claims.FamilyName,
+		"nickname":     claims.Nickname,
+		"picture":      claims.Picture,
+		"acr":          claims.Assurance,
+		"auth_time":    claims.AuthTime,
+		"groups":       claims.Groups,
 		"primary_role": claims.PrimaryRole,
 		"tenant_id":    claims.TenantID,
 		"client_ip":    ip,

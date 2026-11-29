@@ -29,13 +29,21 @@ type loginTransaction struct {
 }
 
 type identityClaims struct {
-	UserID      string `json:"user_id,omitempty"`
-	Subject     string `json:"sub,omitempty"`
-	TenantID    string `json:"tenant_id"`
-	Email       string `json:"email"`
-	RegID       string `json:"reg_id,omitempty"`
-	Name        string `json:"name,omitempty"`
-	PrimaryRole string `json:"primary_role"`
+	UserID      string   `json:"user_id,omitempty"`
+	Subject     string   `json:"sub,omitempty"`
+	Issuer      string   `json:"iss,omitempty"`
+	TenantID    string   `json:"tenant_id"`
+	Email       string   `json:"email"`
+	RegID       string   `json:"reg_id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	GivenName   string   `json:"given_name,omitempty"`
+	FamilyName  string   `json:"family_name,omitempty"`
+	Nickname    string   `json:"nickname,omitempty"`
+	Picture     string   `json:"picture,omitempty"`
+	Assurance   string   `json:"acr,omitempty"`
+	AuthTime    int64    `json:"auth_time,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	PrimaryRole string   `json:"primary_role"`
 }
 
 type providerClaims struct {
@@ -45,6 +53,10 @@ type providerClaims struct {
 	Email           string   `json:"email"`
 	EmailVerified   bool     `json:"email_verified"`
 	Name            string   `json:"name"`
+	GivenName       string   `json:"given_name"`
+	FamilyName      string   `json:"family_name"`
+	Nickname        string   `json:"nickname"`
+	Picture         string   `json:"picture"`
 	Groups          []string `json:"groups"`
 }
 
@@ -167,6 +179,18 @@ func (c *oidcClient) authorize(token *oidc.IDToken, claims providerClaims, tx lo
 		return identityClaims{}, errors.New("no portal assignment")
 	}
 	return identityClaims{
-		Subject: token.Subject, TenantID: "lpu-main", Email: claims.Email, Name: claims.Name, PrimaryRole: role,
+		Subject:     token.Subject,
+		Issuer:      token.Issuer,
+		TenantID:    "lpu-main",
+		Email:       claims.Email,
+		Name:        claims.Name,
+		GivenName:   claims.GivenName,
+		FamilyName:  claims.FamilyName,
+		Nickname:    claims.Nickname,
+		Picture:     claims.Picture,
+		Assurance:   claims.Assurance,
+		AuthTime:    claims.AuthTime,
+		Groups:      claims.Groups,
+		PrimaryRole: role,
 	}, nil
 }
