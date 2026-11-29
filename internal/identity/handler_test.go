@@ -1,0 +1,255 @@
+package identity
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/oauth2"
+)
+
+func TestProductionSignInAndLogout(t *testing.T) {
+	const origin = "https://auth.example.org"
+	const callbackPath = "/v1/auth/oidc/callback"
+	const clientID = "certischolar-test"
+	const assurance = "test-phishing-resistant"
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var challenge, claimNonce, claimAssurance, claimAudience string
+	var groups []string
+	var exchanges atomic.Int32
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issuer := "https://" + r.Host
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+				"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/jwks",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+		case "/jwks":
+			writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+				{Key: &key.PublicKey, Algorithm: "RS256", Use: "sig"},
+			}})
+		case "/token":
+			exchanges.Add(1)
+			mu.Lock()
+			defer mu.Unlock()
+			user, password, ok := r.BasicAuth()
+			if err := r.ParseForm(); err != nil || oauth2.S256ChallengeFromVerifier(r.Form.Get("code_verifier")) != challenge ||
+				r.Form.Get("redirect_uri") != origin+callbackPath || r.Form.Get("code") != "test-code" ||
+				!ok || user != clientID || password != "confidential-test-key" {
+				t.Error("OIDC exchange omitted expected client authentication or transaction binding")
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			now := time.Now().Unix()
+			claims, _ := json.Marshal(map[string]any{
+				"iss": issuer, "sub": "institutional-subject", "aud": claimAudience,
+				"exp": now + 120, "iat": now, "auth_time": now, "nonce": claimNonce,
+				"acr": claimAssurance, "email": "user@example.org", "email_verified": true, "groups": groups,
+			})
+			token, err := signer.Sign(claims)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			signed, err := token.CompactSerialize()
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"access_token": "test-access-token", "id_token": signed})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(idp.Close)
+	issuer := idp.URL
+
+	turnstile := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.Form.Get("secret") != "test-secret" {
+			t.Error("Siteverify request did not include its configured secret")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		host, action := "auth.example.org", "login"
+		switch r.Form.Get("response") {
+		case "wrong-host":
+			host = "another.example.org"
+		case "wrong-action":
+			action = "register"
+		case "unavailable":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "hostname": host, "action": action})
+	}))
+	t.Cleanup(turnstile.Close)
+
+	redisServer := miniredis.RunT(t)
+	store := redis.NewClient(&redis.Options{Addr: redisServer.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { store.Close() })
+	config := Config{
+		Origin: origin, Hostname: "auth.example.org", Issuer: issuer, ClientID: clientID,
+		ClientSecret: "confidential-test-key", Assurance: assurance, TurnstileKey: "test-secret",
+		RoleGroups: map[string]string{"student-group": "student", "admin-group": "admin"},
+		Portals:    map[string]string{"student": "https://student.example.org", "admin": "https://admin.example.org"},
+	}
+	provider, err := newOIDCClient(context.Background(), config, idp.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{
+		config: config, store: store, oidc: provider,
+		turnstile: turnstileVerifier{client: turnstile.Client(), endpoint: turnstile.URL, secret: config.TurnstileKey, hostname: config.Hostname},
+	}
+	mux := http.NewServeMux()
+	service.RegisterRoutes(mux)
+	request := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		return rec
+	}
+	start := func(token string, expected int) *http.Cookie {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"turnstile_token": token})
+		rec := request(http.MethodPost, "/v1/auth/oidc/start", string(body), nil)
+		if rec.Code != expected {
+			t.Fatalf("sign-in start returned %d, want %d", rec.Code, expected)
+		}
+		if expected != http.StatusOK {
+			if len(rec.Result().Cookies()) != 0 {
+				t.Fatal("failed sign-in set a browser cookie")
+			}
+			return nil
+		}
+		cookie := findCookie(t, rec, flowCookie, int(transactionTTL.Seconds()))
+		var result map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		destination, err := url.Parse(result["authorization_url"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := destination.Query()
+		pkceChallenge, nonce := query.Get("code_challenge"), query.Get("nonce")
+		if pkceChallenge == "" || nonce == "" || query.Get("state") != cookie.Value ||
+			query.Get("code_challenge_method") != "S256" || query.Get("acr_values") != assurance ||
+			query.Get("max_age") != "0" || destination.Host != strings.TrimPrefix(issuer, "https://") {
+			t.Fatal("authorization request is missing required protections")
+		}
+		mu.Lock()
+		challenge, claimNonce, claimAssurance, claimAudience = pkceChallenge, nonce, assurance, clientID
+		groups = []string{"student-group"}
+		mu.Unlock()
+		return cookie
+	}
+	callback := func(state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		return request(http.MethodGet, callbackPath+"?code=test-code&state="+url.QueryEscape(state), "", cookie)
+	}
+
+	start("", http.StatusForbidden)
+	start("wrong-host", http.StatusForbidden)
+	start("wrong-action", http.StatusForbidden)
+	start("unavailable", http.StatusServiceUnavailable)
+	flow := start("valid-challenge", http.StatusOK)
+	start("valid-challenge", http.StatusForbidden)
+	if response := callback("unexpected-state", flow); response.Header().Get("Location") != "/login?signin=failed" || exchanges.Load() != 0 {
+		t.Fatal("a mismatched browser state reached the token exchange")
+	}
+	complete := callback(flow.Value, flow)
+	if complete.Header().Get("Location") != "/login" {
+		t.Fatalf("valid callback redirected to %q", complete.Header().Get("Location"))
+	}
+	session := findCookie(t, complete, sessionCookie, int(sessionTTL.Seconds()))
+	findCookie(t, complete, flowCookie, -1)
+	if response := callback(flow.Value, flow); response.Header().Get("Location") != "/login?signin=failed" || exchanges.Load() != 1 {
+		t.Fatal("a consumed callback reached the token exchange again")
+	}
+	sessionPath := "/v1/auth/session"
+	active := request(http.MethodGet, sessionPath, "", session)
+	if active.Code != http.StatusOK || !strings.Contains(active.Body.String(), `"primary_role":"student"`) ||
+		strings.Contains(active.Body.String(), session.Value) || strings.Contains(active.Body.String(), "test-access-token") {
+		t.Fatalf("unexpected session response (%d): %s", active.Code, active.Body)
+	}
+	logout := request(http.MethodPost, "/v1/auth/logout", "", session)
+	if logout.Code != http.StatusOK || request(http.MethodGet, sessionPath, "", session).Code != http.StatusUnauthorized {
+		t.Fatal("the session remained usable after logout")
+	}
+	findCookie(t, logout, sessionCookie, -1)
+	for _, scenario := range []struct {
+		name   string
+		change func()
+	}{
+		{"wrong-nonce", func() { claimNonce = "unexpected" }},
+		{"insufficient-assurance", func() { claimAssurance = "password-only" }},
+		{"wrong-audience", func() { claimAudience = "another-client" }},
+		{"role-not-mapped", func() { groups = []string{"unknown-group"} }},
+		{"conflicting-roles", func() { groups = []string{"student-group", "admin-group"} }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			flow := start(scenario.name, http.StatusOK)
+			mu.Lock()
+			scenario.change()
+			mu.Unlock()
+			response := callback(flow.Value, flow)
+			if response.Header().Get("Location") != "/login?signin=failed" {
+				t.Fatal("the IdP claims did not meet the sign-in policy")
+			}
+			for _, cookie := range response.Result().Cookies() {
+				if cookie.Name == sessionCookie {
+					t.Fatal("rejected claims received a session")
+				}
+			}
+		})
+	}
+	flow = start("expired-flow", http.StatusOK)
+	redisServer.FastForward(transactionTTL + time.Second)
+	if response := callback(flow.Value, flow); response.Header().Get("Location") != "/login?signin=failed" {
+		t.Fatal("an expired flow was accepted")
+	}
+}
+
+func findCookie(t *testing.T, response *httptest.ResponseRecorder, name string, maxAge int) *http.Cookie {
+	t.Helper()
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == name {
+			if !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || cookie.Domain != "" ||
+				cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != maxAge {
+				t.Fatalf("cookie %s is missing required attributes", name)
+			}
+			return cookie
+		}
+	}
+	t.Fatalf("missing cookie %s", name)
+	return nil
+}

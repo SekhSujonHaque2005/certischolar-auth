@@ -1,29 +1,58 @@
 package tenant
 
 import (
-	"log"
+	"net"
 	"net/http"
+	"strings"
 )
 
-// Middleware ensures all requests carry appropriate tenant isolation headers
-func Middleware(next http.Handler) http.Handler {
+// Middleware restricts the browser-facing gateway to its own origin.
+func Middleware(next http.Handler, publicOrigin string) http.Handler {
+	policy := "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " +
+		"script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; " +
+		"connect-src 'self'; img-src 'self'; style-src 'self' https://fonts.googleapis.com; " +
+		"font-src https://fonts.gstatic.com"
+	if publicOrigin != "" {
+		policy = "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " +
+			"script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; " +
+			"connect-src 'self'; img-src 'self'; style-src 'self'"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			tenantID = "lpu-main" // Default university tenant context
+		w.Header().Set("Content-Security-Policy", policy)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		if strings.HasPrefix(r.URL.Path, "/v1/auth/") {
+			w.Header().Set("Cache-Control", "no-store")
 		}
-		
-		// Set CORS headers for multi-portal access
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Tenant-ID")
 
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+		origin := publicOrigin
+		if origin != "" {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+			if r.Host != strings.TrimPrefix(origin, "https://") {
+				http.Error(w, "Invalid request host.", http.StatusMisdirectedRequest)
+				return
+			}
+		} else {
+			host := r.Host
+			if name, _, err := net.SplitHostPort(host); err == nil {
+				host = name
+			}
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+				http.Error(w, "Development mode requires a loopback host.", http.StatusMisdirectedRequest)
+				return
+			}
+			origin = "http://" + r.Host
+		}
+
+		requestOrigin := r.Header.Get("Origin")
+		originRequired := publicOrigin != "" || requestOrigin != ""
+		safeMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if !safeMethod && ((originRequired && requestOrigin != origin) || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+			http.Error(w, "Invalid request origin.", http.StatusForbidden)
 			return
 		}
-
-		log.Printf("[%s] %s (Tenant: %s)", r.Method, r.URL.Path, tenantID)
 		next.ServeHTTP(w, r)
 	})
 }

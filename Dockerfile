@@ -1,14 +1,14 @@
-# Multi-stage Docker build for CertiScholar Auth
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 WORKDIR /app
-COPY go.mod ./
-RUN go mod download || true
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /certischolar-auth ./cmd/server/main.go
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY cmd ./cmd
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -o /certischolar-auth ./cmd/server
 
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates
-WORKDIR /root/
-COPY --from=builder /certischolar-auth .
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /certischolar-auth /certischolar-auth
+USER 65532:65532
 EXPOSE 8080
-CMD ["./certischolar-auth"]
+ENTRYPOINT ["/certischolar-auth"]

@@ -1,0 +1,128 @@
+package identity
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+type oidcClient struct {
+	oauth      oauth2.Config
+	verifier   *oidc.IDTokenVerifier
+	httpClient *http.Client
+	assurance  string
+	roleGroups map[string]string
+}
+
+type loginTransaction struct {
+	Verifier  string `json:"verifier"`
+	Nonce     string `json:"nonce"`
+	StartedAt int64  `json:"started_at"`
+}
+
+type identityClaims struct {
+	Subject     string `json:"sub"`
+	TenantID    string `json:"tenant_id"`
+	Email       string `json:"email"`
+	Name        string `json:"name,omitempty"`
+	PrimaryRole string `json:"primary_role"`
+}
+
+type providerClaims struct {
+	AuthorizedParty string   `json:"azp"`
+	Assurance       string   `json:"acr"`
+	AuthTime        int64    `json:"auth_time"`
+	Email           string   `json:"email"`
+	EmailVerified   bool     `json:"email_verified"`
+	Name            string   `json:"name"`
+	Groups          []string `json:"groups"`
+}
+
+func newOIDCClient(ctx context.Context, config Config, client *http.Client) (*oidcClient, error) {
+	ctx = oidc.ClientContext(ctx, client)
+	provider, err := oidc.NewProvider(ctx, config.Issuer)
+	if err != nil {
+		return nil, errors.New("cannot discover the configured OIDC issuer")
+	}
+	var metadata struct {
+		JWKS string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&metadata); err != nil {
+		return nil, errors.New("cannot read OIDC provider metadata")
+	}
+	endpoints := provider.Endpoint()
+	endpoints.AuthStyle = oauth2.AuthStyleInHeader
+	for _, raw := range []string{endpoints.AuthURL, endpoints.TokenURL, metadata.JWKS} {
+		if _, err := httpsURL(raw); err != nil {
+			return nil, errors.New("OIDC authorization, token and JWKS endpoints must use HTTPS")
+		}
+	}
+	return &oidcClient{
+		oauth: oauth2.Config{
+			ClientID: config.ClientID, ClientSecret: config.ClientSecret, Endpoint: endpoints,
+			RedirectURL: config.Origin + "/v1/auth/oidc/callback",
+			Scopes:      []string{oidc.ScopeOpenID, "profile", "email"},
+		},
+		verifier:   provider.VerifierContext(ctx, &oidc.Config{ClientID: config.ClientID}),
+		httpClient: client, assurance: config.Assurance, roleGroups: config.RoleGroups,
+	}, nil
+}
+
+func (c *oidcClient) authorizationURL(state string, tx loginTransaction) string {
+	return c.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(tx.Verifier), oidc.Nonce(tx.Nonce),
+		oauth2.SetAuthURLParam("acr_values", c.assurance),
+		oauth2.SetAuthURLParam("max_age", "0"),
+	)
+}
+
+func (c *oidcClient) exchange(ctx context.Context, code string, tx loginTransaction) (identityClaims, error) {
+	ctx = oidc.ClientContext(ctx, c.httpClient)
+	token, err := c.oauth.Exchange(ctx, code, oauth2.VerifierOption(tx.Verifier))
+	if err != nil {
+		return identityClaims{}, err
+	}
+	raw, ok := token.Extra("id_token").(string)
+	if !ok || raw == "" {
+		return identityClaims{}, errors.New("missing ID token")
+	}
+	idToken, err := c.verifier.Verify(ctx, raw)
+	if err != nil {
+		return identityClaims{}, err
+	}
+	var claims providerClaims
+	if err := idToken.Claims(&claims); err != nil {
+		return identityClaims{}, err
+	}
+	return c.authorize(idToken, claims, tx)
+}
+
+func (c *oidcClient) authorize(token *oidc.IDToken, claims providerClaims, tx loginTransaction) (identityClaims, error) {
+	if subtle.ConstantTimeCompare([]byte(token.Nonce), []byte(tx.Nonce)) != 1 ||
+		len(token.Audience) != 1 ||
+		(claims.AuthorizedParty != "" && claims.AuthorizedParty != c.oauth.ClientID) ||
+		claims.Assurance != c.assurance || claims.AuthTime <= 0 ||
+		claims.AuthTime < tx.StartedAt-60 || claims.AuthTime > time.Now().Unix()+60 ||
+		token.Subject == "" || !claims.EmailVerified || claims.Email == "" {
+		return identityClaims{}, errors.New("ID token does not meet the authentication policy")
+	}
+	role := ""
+	for _, group := range claims.Groups {
+		if mapped := c.roleGroups[group]; mapped != "" {
+			if role != "" && role != mapped {
+				return identityClaims{}, errors.New("conflicting portal assignments")
+			}
+			role = mapped
+		}
+	}
+	if role == "" {
+		return identityClaims{}, errors.New("no portal assignment")
+	}
+	return identityClaims{
+		Subject: token.Subject, TenantID: "lpu-main", Email: claims.Email, Name: claims.Name, PrimaryRole: role,
+	}, nil
+}

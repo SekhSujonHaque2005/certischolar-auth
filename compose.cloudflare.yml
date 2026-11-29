@@ -1,0 +1,49 @@
+services:
+  auth:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      AUTH_MODE: production
+      AUTH_PUBLIC_ORIGIN: ${AUTH_PUBLIC_ORIGIN:?Set the public auth origin}
+      PUBLIC_SITE_URL: ${PUBLIC_SITE_URL:?Set the public website URL}
+      STUDENT_PORTAL_URL: ${STUDENT_PORTAL_URL:-}
+      REVIEWER_PORTAL_URL: ${REVIEWER_PORTAL_URL:-}
+      COMMITTEE_PORTAL_URL: ${COMMITTEE_PORTAL_URL:-}
+      ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:-}
+      AGENCY_PORTAL_URL: ${AGENCY_PORTAL_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:?Set the IdP issuer}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?Set the confidential client ID}
+      OIDC_REQUIRED_ACR: ${OIDC_REQUIRED_ACR:?Set the IdP phishing-resistant assurance value}
+      OIDC_ROLE_GROUPS: ${OIDC_ROLE_GROUPS:?Map trusted IdP group IDs to roles}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?Set the public Turnstile site key}
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      TURNSTILE_SECRET_KEY_FILE: /run/secrets/turnstile_secret_key
+      AUTH_REDIS_URL_FILE: /run/secrets/auth_redis_url
+    secrets:
+      - oidc_client_secret
+      - turnstile_secret_key
+      - auth_redis_url
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel_token"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [auth]
+    secrets:
+      - tunnel_token
+
+secrets:
+  oidc_client_secret:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/oidc_client_secret
+  turnstile_secret_key:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/turnstile_secret_key
+  auth_redis_url:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/auth_redis_url
+  tunnel_token:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/tunnel_token
