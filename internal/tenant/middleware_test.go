@@ -32,4 +32,13 @@ func TestProductionOriginPolicy(t *testing.T) {
 			t.Fatalf("%s with host %s and origin %s returned %d and headers %v", tc.method, tc.host, tc.origin, rec.Code, rec.Header())
 		}
 	}
+
+	for _, path := range []string{"/healthz", "/readyz"} {
+		req := httptest.NewRequest(http.MethodGet, "http://10.0.0.12:8080"+path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("health probe %s returned %d, want 204", path, rec.Code)
+		}
+	}
 }

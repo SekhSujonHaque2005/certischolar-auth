@@ -253,3 +253,76 @@ func findCookie(t *testing.T, response *httptest.ResponseRecorder, name string, 
 	t.Fatalf("missing cookie %s", name)
 	return nil
 }
+
+func TestNamespacedOIDCClaimsExchange(t *testing.T) {
+	const clientID = "certischolar-auth0-test"
+	const origin = "https://auth.example.org"
+	const nsACR = "https://certischolar.company/acr"
+	const nsGroups = "https://certischolar.company/groups"
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var idpBase, idpIssuer string
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issuer": idpIssuer, "authorization_endpoint": idpBase + "/authorize",
+				"token_endpoint": idpBase + "/token", "jwks_uri": idpBase + "/jwks",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+		case "/jwks":
+			writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+				{Key: &key.PublicKey, Algorithm: "RS256", Use: "sig"},
+			}})
+		case "/token":
+			now := time.Now().Unix()
+			claims, _ := json.Marshal(map[string]any{
+				"iss": idpIssuer, "sub": "auth0|123", "aud": clientID,
+				"exp": now + 120, "iat": now, "auth_time": now, "nonce": "nonce-1",
+				"email": "student@lpu.co.in", "email_verified": true,
+				nsACR: "cs-loa2", nsGroups: []string{"cs-student"},
+			})
+			tok, err := signer.Sign(claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := tok.CompactSerialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"access_token": "tok", "id_token": raw})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(idp.Close)
+	idpBase = idp.URL
+	idpIssuer = idp.URL + "/"
+
+	client, err := newOIDCClient(context.Background(), Config{
+		Origin: origin, Issuer: idpIssuer, ClientID: clientID, ClientSecret: "sec",
+		Assurance: "cs-loa2", ACRClaim: nsACR, GroupsClaim: nsGroups,
+		RoleGroups: map[string]string{"cs-student": "student"},
+	}, idp.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := client.exchange(context.Background(), "code-1", loginTransaction{
+		Verifier: oauth2.GenerateVerifier(), Nonce: "nonce-1", StartedAt: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("namespaced claim exchange failed: %v", err)
+	}
+	if got.PrimaryRole != "student" || got.Email != "student@lpu.co.in" {
+		t.Fatalf("unexpected identity claims: %+v", got)
+	}
+}

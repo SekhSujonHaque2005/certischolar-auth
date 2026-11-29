@@ -21,6 +21,8 @@ type Config struct {
 	ClientID      string
 	ClientSecret  string
 	Assurance     string
+	ACRClaim      string
+	GroupsClaim   string
 	RoleGroups    map[string]string
 	PublicSiteURL string
 	RecoveryURL   string
@@ -105,11 +107,21 @@ func LoadConfig() (Config, error) {
 		}
 	}
 
+	acrClaim := strings.TrimSpace(os.Getenv("OIDC_ACR_CLAIM"))
+	if acrClaim == "" {
+		acrClaim = "acr"
+	}
+	groupsClaim := strings.TrimSpace(os.Getenv("OIDC_GROUPS_CLAIM"))
+	if groupsClaim == "" {
+		groupsClaim = "groups"
+	}
+
 	return Config{
 		Origin: settings["AUTH_PUBLIC_ORIGIN"], Hostname: origin.Hostname(),
 		SiteKey: settings["TURNSTILE_SITE_KEY"], TurnstileKey: settings["TURNSTILE_SECRET_KEY"],
 		Issuer: settings["OIDC_ISSUER"], ClientID: settings["OIDC_CLIENT_ID"],
 		ClientSecret: settings["OIDC_CLIENT_SECRET"], Assurance: settings["OIDC_REQUIRED_ACR"],
+		ACRClaim: acrClaim, GroupsClaim: groupsClaim,
 		RoleGroups: groups, PublicSiteURL: settings["PUBLIC_SITE_URL"], RecoveryURL: recoveryURL,
 		Portals: portals, Redis: options,
 	}, nil

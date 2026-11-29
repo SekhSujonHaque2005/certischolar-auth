@@ -26,10 +26,12 @@ func Middleware(next http.Handler, publicOrigin string) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 
+		safeMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
+		healthProbe := safeMethod && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz")
 		origin := publicOrigin
 		if origin != "" {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-			if r.Host != strings.TrimPrefix(origin, "https://") {
+			if !healthProbe && r.Host != strings.TrimPrefix(origin, "https://") {
 				http.Error(w, "Invalid request host.", http.StatusMisdirectedRequest)
 				return
 			}
@@ -48,7 +50,6 @@ func Middleware(next http.Handler, publicOrigin string) http.Handler {
 
 		requestOrigin := r.Header.Get("Origin")
 		originRequired := publicOrigin != "" || requestOrigin != ""
-		safeMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
 		if !safeMethod && ((originRequired && requestOrigin != origin) || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
 			http.Error(w, "Invalid request origin.", http.StatusForbidden)
 			return

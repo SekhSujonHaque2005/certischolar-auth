@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -12,11 +13,13 @@ import (
 )
 
 type oidcClient struct {
-	oauth      oauth2.Config
-	verifier   *oidc.IDTokenVerifier
-	httpClient *http.Client
-	assurance  string
-	roleGroups map[string]string
+	oauth       oauth2.Config
+	verifier    *oidc.IDTokenVerifier
+	httpClient  *http.Client
+	assurance   string
+	acrClaim    string
+	groupsClaim string
+	roleGroups  map[string]string
 }
 
 type loginTransaction struct {
@@ -62,6 +65,14 @@ func newOIDCClient(ctx context.Context, config Config, client *http.Client) (*oi
 			return nil, errors.New("OIDC authorization, token and JWKS endpoints must use HTTPS")
 		}
 	}
+	acrClaim := config.ACRClaim
+	if acrClaim == "" {
+		acrClaim = "acr"
+	}
+	groupsClaim := config.GroupsClaim
+	if groupsClaim == "" {
+		groupsClaim = "groups"
+	}
 	return &oidcClient{
 		oauth: oauth2.Config{
 			ClientID: config.ClientID, ClientSecret: config.ClientSecret, Endpoint: endpoints,
@@ -69,7 +80,8 @@ func newOIDCClient(ctx context.Context, config Config, client *http.Client) (*oi
 			Scopes:      []string{oidc.ScopeOpenID, "profile", "email"},
 		},
 		verifier:   provider.VerifierContext(ctx, &oidc.Config{ClientID: config.ClientID}),
-		httpClient: client, assurance: config.Assurance, roleGroups: config.RoleGroups,
+		httpClient: client, assurance: config.Assurance,
+		acrClaim: acrClaim, groupsClaim: groupsClaim, roleGroups: config.RoleGroups,
 	}, nil
 }
 
@@ -98,7 +110,37 @@ func (c *oidcClient) exchange(ctx context.Context, code string, tx loginTransact
 	if err := idToken.Claims(&claims); err != nil {
 		return identityClaims{}, err
 	}
+	if err := applyClaimOverrides(idToken, &claims, c.acrClaim, c.groupsClaim); err != nil {
+		return identityClaims{}, err
+	}
 	return c.authorize(idToken, claims, tx)
+}
+
+func applyClaimOverrides(idToken *oidc.IDToken, claims *providerClaims, acrClaim, groupsClaim string) error {
+	if acrClaim == "acr" && groupsClaim == "groups" {
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if err := idToken.Claims(&raw); err != nil {
+		return err
+	}
+	if acrClaim != "acr" {
+		claims.Assurance = ""
+		if v, ok := raw[acrClaim]; ok {
+			if err := json.Unmarshal(v, &claims.Assurance); err != nil {
+				return err
+			}
+		}
+	}
+	if groupsClaim != "groups" {
+		claims.Groups = nil
+		if v, ok := raw[groupsClaim]; ok {
+			if err := json.Unmarshal(v, &claims.Groups); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c *oidcClient) authorize(token *oidc.IDToken, claims providerClaims, tx loginTransaction) (identityClaims, error) {
