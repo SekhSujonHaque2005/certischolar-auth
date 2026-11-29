@@ -1516,6 +1516,32 @@ body {
   font-weight: 600;
 }
 
+.cs-sso-divider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.cs-or-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--cs-muted);
+}
+
+.cs-or-divider::before,
+.cs-or-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--cs-border);
+}
+
 .cs-hidden {
   display: none !important;
 }

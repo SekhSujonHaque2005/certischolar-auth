@@ -29,9 +29,11 @@ type loginTransaction struct {
 }
 
 type identityClaims struct {
-	Subject     string `json:"sub"`
+	UserID      string `json:"user_id,omitempty"`
+	Subject     string `json:"sub,omitempty"`
 	TenantID    string `json:"tenant_id"`
 	Email       string `json:"email"`
+	RegID       string `json:"reg_id,omitempty"`
 	Name        string `json:"name,omitempty"`
 	PrimaryRole string `json:"primary_role"`
 }

@@ -73,3 +73,23 @@ func TestProductionServesOnlyIdentityUI(t *testing.T) {
 		}
 	}
 }
+
+func TestHybridRoutesServePasswordAndOptionalSSO(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterHybridRoutes(mux, "hybrid-site-key", "https://certischolar.company")
+
+	for _, path := range []string{"/login", "/register", "/forgot-password", "/reset-password"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d", path, rec.Code)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "login-form") || !strings.Contains(body, "hybrid-sso-btn") ||
+			!strings.Contains(body, "hybrid-site-key") || strings.Contains(body, "fonts.googleapis.com") ||
+			strings.Contains(body, "quick-test-box") {
+			t.Fatalf("GET %s did not render expected strict hybrid template", path)
+		}
+	}
+}

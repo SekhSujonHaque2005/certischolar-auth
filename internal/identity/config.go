@@ -26,6 +26,10 @@ type Config struct {
 	RoleGroups    map[string]string
 	PublicSiteURL string
 	RecoveryURL   string
+	CoreURL       string
+	CoreSecret    string
+	ResendAPIKey  string
+	ResendFrom    string
 	Portals       map[string]string
 	Redis         *redis.Options
 }
@@ -115,6 +119,27 @@ func LoadConfig() (Config, error) {
 	if groupsClaim == "" {
 		groupsClaim = "groups"
 	}
+	coreURL := strings.TrimRight(strings.TrimSpace(os.Getenv("CORE_INTERNAL_URL")), "/")
+	coreSecret, err := readSetting("CORE_INTERNAL_SECRET")
+	if err != nil {
+		return Config{}, err
+	}
+	if coreURL != "" {
+		if _, err := httpsURL(coreURL); err != nil {
+			return Config{}, errors.New("CORE_INTERNAL_URL must be an HTTPS URL")
+		}
+		if coreSecret == "" {
+			return Config{}, errors.New("CORE_INTERNAL_SECRET is required when CORE_INTERNAL_URL is set")
+		}
+	}
+	resendKey, err := readSetting("RESEND_API_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+	resendFrom := strings.TrimSpace(os.Getenv("RESEND_FROM_EMAIL"))
+	if resendFrom == "" {
+		resendFrom = "CertiScholar <noreply@certischolar.company>"
+	}
 
 	return Config{
 		Origin: settings["AUTH_PUBLIC_ORIGIN"], Hostname: origin.Hostname(),
@@ -123,6 +148,7 @@ func LoadConfig() (Config, error) {
 		ClientSecret: settings["OIDC_CLIENT_SECRET"], Assurance: settings["OIDC_REQUIRED_ACR"],
 		ACRClaim: acrClaim, GroupsClaim: groupsClaim,
 		RoleGroups: groups, PublicSiteURL: settings["PUBLIC_SITE_URL"], RecoveryURL: recoveryURL,
+		CoreURL: coreURL, CoreSecret: coreSecret, ResendAPIKey: resendKey, ResendFrom: resendFrom,
 		Portals: portals, Redis: options,
 	}, nil
 }

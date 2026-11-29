@@ -188,12 +188,17 @@
   const activePortal = PORTAL_CONTENT[rawPortal] ? rawPortal : 'student';
   const cfg = PORTAL_CONTENT[activePortal];
 
+  const bodyData = document.body ? document.body.dataset : {};
+  const isHybridProd = bodyData.hybridProd === 'true';
+  const hasSSO = bodyData.hasSso === 'true';
+  const defaultPublicSite = bodyData.publicSiteUrl && bodyData.publicSiteUrl !== '/' ? bodyData.publicSiteUrl : 'http://localhost:5173';
   const rawReturnTo = params.get('return_to') || '';
   const safeReturnTo =
     /^https?:\/\/localhost(:\d+)?$/i.test(rawReturnTo) ||
-    /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(rawReturnTo)
+    /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(rawReturnTo) ||
+    /^https:\/\/([a-z0-9-]+\.)?certischolar\.company$/i.test(rawReturnTo)
       ? rawReturnTo
-      : 'http://localhost:5173';
+      : defaultPublicSite;
 
   function resolveModeFromPath() {
     const path = window.location.pathname.toLowerCase();
@@ -244,6 +249,8 @@
     securityCheck: document.getElementById('security-check'),
     loginSubmit: document.getElementById('login-submit'),
     loginSubmitLabel: document.getElementById('login-submit-label'),
+    hybridSsoBtn: document.getElementById('hybrid-sso-btn'),
+    hybridSsoLabel: document.getElementById('hybrid-sso-label'),
     toggleLoginPass: document.getElementById('toggle-login-password'),
     quickToggleBtn: document.getElementById('quick-toggle-btn'),
     quickAccordion: document.getElementById('quick-accordion'),
@@ -491,38 +498,40 @@
     });
   }
 
-  /* Quick Sample Profile Drawer */
-  els.quickChips.innerHTML = cfg.quickAccounts
-    .map(function (acct, index) {
-      return (
-        '<button type="button" class="cs-chip" data-quick-index="' +
-        index +
-        '"><span class="cs-chip-dot" aria-hidden="true"></span><span>' +
-        escapeHtml(acct.label) +
-        '</span></button>'
-      );
-    })
-    .join('');
+  /* Quick Sample Profile Drawer (preview mode only) */
+  if (els.quickChips && els.quickToggleBtn && els.quickAccordion) {
+    els.quickChips.innerHTML = cfg.quickAccounts
+      .map(function (acct, index) {
+        return (
+          '<button type="button" class="cs-chip" data-quick-index="' +
+          index +
+          '"><span class="cs-chip-dot" aria-hidden="true"></span><span>' +
+          escapeHtml(acct.label) +
+          '</span></button>'
+        );
+      })
+      .join('');
 
-  els.quickToggleBtn.addEventListener('click', function () {
-    const isOpen = els.quickAccordion.getAttribute('data-open') === 'true';
-    const nextOpen = !isOpen;
-    els.quickAccordion.setAttribute('data-open', String(nextOpen));
-    els.quickAccordion.setAttribute('aria-hidden', String(!nextOpen));
-    els.quickAccordion.inert = !nextOpen;
-    els.quickToggleBtn.setAttribute('aria-expanded', String(nextOpen));
-  });
+    els.quickToggleBtn.addEventListener('click', function () {
+      const isOpen = els.quickAccordion.getAttribute('data-open') === 'true';
+      const nextOpen = !isOpen;
+      els.quickAccordion.setAttribute('data-open', String(nextOpen));
+      els.quickAccordion.setAttribute('aria-hidden', String(!nextOpen));
+      els.quickAccordion.inert = !nextOpen;
+      els.quickToggleBtn.setAttribute('aria-expanded', String(nextOpen));
+    });
 
-  els.quickChips.addEventListener('click', function (e) {
-    const btn = e.target.closest('[data-quick-index]');
-    if (!btn) return;
-    const acct = cfg.quickAccounts[Number(btn.getAttribute('data-quick-index'))];
-    if (!acct) return;
-    els.loginIdentifier.value = acct.id;
-    els.loginPassword.value = acct.pass;
-    clearAlert();
-    submitLogin(true);
-  });
+    els.quickChips.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-quick-index]');
+      if (!btn) return;
+      const acct = cfg.quickAccounts[Number(btn.getAttribute('data-quick-index'))];
+      if (!acct) return;
+      els.loginIdentifier.value = acct.id;
+      els.loginPassword.value = acct.pass;
+      clearAlert();
+      submitLogin(true);
+    });
+  }
 
   function showAlert(msg) {
     els.authAlertText.textContent = msg;
@@ -854,11 +863,12 @@
           password: password,
           portal_hint: activePortal,
           remember: els.loginRemember.checked,
+          turnstile_token: turnstileState.login.token,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showAlert('Those details did not match our university records. Please check your ID and password.');
+        showAlert(data.error || 'Those details did not match our university records. Please check your ID and password.');
         setButtonLoading(els.loginSubmit, els.loginSubmitLabel, false, 'Verifying details...', 'Sign In & Continue');
         if (window.turnstile && turnstileState.login.widget !== undefined) {
           turnstileState.login.token = '';
@@ -914,6 +924,7 @@
           password: password,
           portal_hint: activePortal,
           dpdp_consent: consent,
+          turnstile_token: turnstileState.register.token,
         }),
       });
       const data = await res.json();
@@ -952,7 +963,10 @@
       const res = await fetch('/v1/auth/password/forgot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: identifier }),
+        body: JSON.stringify({
+          identifier: identifier,
+          turnstile_token: turnstileState.forgot.token,
+        }),
       });
       const data = await res.json();
       setButtonLoading(els.forgotSubmit, els.forgotSubmitLabel, false, 'Sending code...', 'Send Recovery Code');
@@ -1035,5 +1049,65 @@
     }
   });
 
+  if (els.hybridSsoBtn && hasSSO) {
+    els.hybridSsoBtn.addEventListener('click', async function () {
+      clearAlert();
+      if (turnstileState.login.ready && !turnstileState.login.token) {
+        showAlert('Please complete the security check above before continuing with single sign-on.');
+        return;
+      }
+      els.hybridSsoBtn.disabled = true;
+      try {
+        const res = await fetch('/v1/auth/oidc/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ turnstile_token: turnstileState.login.token }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.authorization_url) {
+          showAlert(data.error || 'Could not start single sign-on right now.');
+          els.hybridSsoBtn.disabled = false;
+          if (window.turnstile && turnstileState.login.widget !== undefined) {
+            turnstileState.login.token = '';
+            window.turnstile.reset(turnstileState.login.widget);
+          }
+          return;
+        }
+        window.location.assign(data.authorization_url);
+      } catch (_) {
+        showAlert('Could not reach single sign-on right now. Try again.');
+        els.hybridSsoBtn.disabled = false;
+      }
+    });
+  }
+
+  if (mode === 'reset') {
+    const emailParam = params.get('email');
+    const codeParam = params.get('code');
+    if (emailParam) els.resetIdentifier.value = emailParam.trim();
+    if (codeParam) els.resetCode.value = codeParam.trim();
+  }
+
   setMode(mode, false);
+
+  if (isHybridProd && mode === 'login') {
+    const signinErr = params.get('signin');
+    if (signinErr === 'failed') {
+      showAlert('We could not verify that institutional sign-in. You can try again or use your email and password.');
+    } else if (signinErr === 'unavailable') {
+      showAlert('The sign-in service is temporarily unavailable. Please try again.');
+    } else {
+      fetch('/v1/auth/session', { credentials: 'include' })
+        .then(function (r) {
+          return r.ok ? r.json() : null;
+        })
+        .then(function (data) {
+          if (data && data.authenticated) {
+            showAuthenticatedHandoff(data);
+          }
+        })
+        .catch(function () {});
+    }
+  }
 })();

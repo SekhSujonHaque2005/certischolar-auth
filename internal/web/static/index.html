@@ -6,7 +6,7 @@
     <meta name="description" content="Sign in to CertiScholar at Lovely Professional University for verified student scholarships, campus review, and partner trust portals." />
     <title>CertiScholar Sign In | Lovely Professional University</title>
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
-    {{if not .IsProduction}}
+    {{if not .StrictCSP}}
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -21,7 +21,7 @@
     <script src="/assets/app.js" defer></script>
     {{end}}
   </head>
-  <body>
+  <body data-public-site-url="{{.PublicSiteURL}}" data-hybrid-prod="{{.IsHybrid}}" data-has-sso="{{.HasSSO}}">
     <div class="cs-page">
       <div class="cs-backdrop-grid" aria-hidden="true"></div>
 
@@ -420,6 +420,18 @@
                 </svg>
               </button>
 
+              <div id="sso-divider-block" class="cs-sso-divider-wrap{{if not .HasSSO}} cs-hidden{{end}}">
+                <div class="cs-or-divider" role="separator"><span>or continue with</span></div>
+                <button id="hybrid-sso-btn" class="cs-btn cs-btn-secondary" type="button">
+                  <span id="hybrid-sso-label">Continue with University / Google SSO</span>
+                  <svg class="cs-btn-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12h14" />
+                    <path d="m12 5 7 7-7 7" />
+                  </svg>
+                </button>
+              </div>
+
+              {{if not .IsHybrid}}
               <div id="quick-test-box" class="cs-quick-section">
                 <button id="quick-toggle-btn" class="cs-quick-toggle" type="button" aria-expanded="false">
                   <span id="quick-heading">Exploring without an account? Try a sample profile</span>
@@ -433,6 +445,7 @@
                   </div>
                 </div>
               </div>
+              {{end}}
             </form>
 
             <form id="register-form" class="cs-form cs-hidden" novalidate>

@@ -22,7 +22,7 @@ type turnstileVerifier struct {
 	hostname string
 }
 
-func (v turnstileVerifier) verify(ctx context.Context, token string) (bool, error) {
+func (v turnstileVerifier) verify(ctx context.Context, token, expectedAction string) (bool, error) {
 	if token == "" || len(token) > 2048 {
 		return false, nil
 	}
@@ -59,5 +59,8 @@ func (v turnstileVerifier) verify(ctx context.Context, token string) (bool, erro
 			return false, fmt.Errorf("Siteverify could not validate the challenge")
 		}
 	}
-	return result.Success && len(result.Errors) == 0 && result.Hostname == v.hostname && result.Action == turnstileAction, nil
+	if expectedAction == "" {
+		expectedAction = turnstileAction
+	}
+	return result.Success && len(result.Errors) == 0 && result.Hostname == v.hostname && result.Action == expectedAction, nil
 }

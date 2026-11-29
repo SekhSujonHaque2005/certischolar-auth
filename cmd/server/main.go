@@ -123,7 +123,11 @@ func main() {
 		}
 		registerHealth(mux, func(ctx context.Context) error { return store.Ping(ctx).Err() })
 		service.RegisterRoutes(mux)
-		web.RegisterIdentityRoutes(mux, config.SiteKey, config.PublicSiteURL, config.RecoveryURL)
+		if config.CoreURL != "" {
+			web.RegisterHybridRoutes(mux, config.SiteKey, config.PublicSiteURL)
+		} else {
+			web.RegisterIdentityRoutes(mux, config.SiteKey, config.PublicSiteURL, config.RecoveryURL)
+		}
 		origin = config.Origin
 	default:
 		log.Fatal("AUTH_MODE must be production or development")

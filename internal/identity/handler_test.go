@@ -326,3 +326,163 @@ func TestNamespacedOIDCClaimsExchange(t *testing.T) {
 		t.Fatalf("unexpected identity claims: %+v", got)
 	}
 }
+
+func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
+	const origin = "https://auth.example.org"
+	redisServer := miniredis.RunT(t)
+	store := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = store.Close() })
+
+	var sentEmailPayload map[string]any
+	resendServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer resend-test-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sentEmailPayload); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": "email_123"})
+	}))
+	t.Cleanup(resendServer.Close)
+
+	turnstileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		tok := r.Form.Get("response")
+		action := "login"
+		switch tok {
+		case "tok-reg":
+			action = "register"
+		case "tok-forgot":
+			action = "forgot_password"
+		case "", "bad-tok":
+			writeJSON(w, http.StatusOK, map[string]any{"success": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success": true, "hostname": "auth.example.org", "action": action,
+		})
+	}))
+	t.Cleanup(turnstileServer.Close)
+
+	coreServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Internal-Secret") != "core-secret-1" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/internal/v1/auth/register":
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"user": map[string]any{
+					"user_id": "u-1", "tenant_id": "lpu-main",
+					"email": "student@lpu.in", "reg_id": "12319901",
+					"name": "Asha", "primary_role": "student",
+				},
+			})
+		case "/internal/v1/auth/verify":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"user": map[string]any{
+					"user_id": "u-1", "tenant_id": "lpu-main",
+					"email": "student@lpu.in", "reg_id": "12319901",
+					"name": "Asha", "primary_role": "student",
+				},
+			})
+		case "/internal/v1/auth/password-reset/request":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"issued": true, "email": "student@lpu.in", "name": "Asha",
+				"code": "482910", "expires_minutes": 10,
+			})
+		case "/internal/v1/auth/password-reset/confirm":
+			writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(coreServer.Close)
+
+	svc := &Service{
+		config: Config{
+			Origin:   origin,
+			Hostname: "auth.example.org",
+			Issuer:   "https://idp.example.org/",
+			ClientID: "c1",
+			Portals:  map[string]string{"student": "https://student.example.org"},
+		},
+		store: store,
+		turnstile: turnstileVerifier{
+			client: turnstileServer.Client(), endpoint: turnstileServer.URL,
+			secret: "ts-sec", hostname: "auth.example.org",
+		},
+		core: &coreClient{
+			baseURL: coreServer.URL, secret: "core-secret-1", http: coreServer.Client(),
+		},
+		mailer: &resendMailer{
+			apiKey: "resend-test-key", from: "CertiScholar <noreply@certischolar.company>",
+			authOrigin: origin, endpoint: resendServer.URL, http: resendServer.Client(),
+		},
+	}
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Bad Turnstile is rejected before hitting Core.
+	if rec := post("/v1/auth/login", map[string]any{
+		"identifier": "student@lpu.in", "password": "Password123", "turnstile_token": "bad-tok",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("bad turnstile got %d, want 403", rec.Code)
+	}
+
+	// Register creates Redis session and sets cookie.
+	reg := post("/v1/auth/register", map[string]any{
+		"name": "Asha", "reg_id": "12319901", "email": "student@lpu.in",
+		"password": "Password123", "dpdp_consent": true, "turnstile_token": "tok-reg",
+	})
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("register got %d: %s", reg.Code, reg.Body.String())
+	}
+	findCookie(t, reg, sessionCookie, int(sessionTTL.Seconds()))
+
+	// Replaying the same Turnstile token fails.
+	if replay := post("/v1/auth/login", map[string]any{
+		"identifier": "student@lpu.in", "password": "Password123", "turnstile_token": "tok-reg",
+	}); replay.Code != http.StatusForbidden {
+		t.Fatalf("replayed turnstile got %d, want 403", replay.Code)
+	}
+
+	// Valid login succeeds.
+	login := post("/v1/auth/login", map[string]any{
+		"identifier": "12319901", "password": "Password123", "turnstile_token": "tok-login",
+	})
+	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), "https://student.example.org") {
+		t.Fatalf("login failed: %d %s", login.Code, login.Body.String())
+	}
+
+	// Forgot password dispatches code via Resend without leaking code in HTTP JSON.
+	forgot := post("/v1/auth/password/forgot", map[string]any{
+		"identifier": "student@lpu.in", "turnstile_token": "tok-forgot",
+	})
+	if forgot.Code != http.StatusOK || strings.Contains(forgot.Body.String(), "482910") {
+		t.Fatalf("forgot response invalid or leaked code: %d %s", forgot.Code, forgot.Body.String())
+	}
+	if sentEmailPayload == nil || !strings.Contains(sentEmailPayload["html"].(string), "482910") {
+		t.Fatalf("Resend email did not include 6-digit recovery code: %+v", sentEmailPayload)
+	}
+
+	// Reset password confirms against Core.
+	reset := post("/v1/auth/password/reset", map[string]any{
+		"identifier": "student@lpu.in", "code": "482910", "new_password": "NewPassword123",
+	})
+	if reset.Code != http.StatusOK {
+		t.Fatalf("reset failed: %d %s", reset.Code, reset.Body.String())
+	}
+}
