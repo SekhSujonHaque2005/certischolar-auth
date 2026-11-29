@@ -333,20 +333,7 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	store := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
 	t.Cleanup(func() { _ = store.Close() })
 
-	var sentEmailPayload map[string]any
-	resendServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer resend-test-key" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if err := json.NewDecoder(r.Body).Decode(&sentEmailPayload); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": "email_123"})
-	}))
-	t.Cleanup(resendServer.Close)
-
+	var logoutCalled atomic.Bool
 	turnstileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		tok := r.Form.Get("response")
@@ -381,6 +368,17 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 				},
 			})
 		case "/internal/v1/auth/verify":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["identifier"] == "staff-bypass@lpu.in" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"user": map[string]any{
+						"user_id": "u-staff", "tenant_id": "lpu-main",
+						"email": "staff-bypass@lpu.in", "name": "Staff Bypass", "primary_role": "reviewer",
+					},
+				})
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"user": map[string]any{
 					"user_id": "u-1", "tenant_id": "lpu-main",
@@ -390,11 +388,13 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 			})
 		case "/internal/v1/auth/password-reset/request":
 			writeJSON(w, http.StatusOK, map[string]any{
-				"issued": true, "email": "student@lpu.in", "name": "Asha",
-				"code": "482910", "expires_minutes": 10,
+				"issued": true, "outbox_id": "ob-1", "expires_minutes": 10,
 			})
 		case "/internal/v1/auth/password-reset/confirm":
 			writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
+		case "/internal/v1/auth/logout":
+			logoutCalled.Store(true)
+			writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 		default:
 			http.NotFound(w, r)
 		}
@@ -403,11 +403,13 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 
 	svc := &Service{
 		config: Config{
-			Origin:   origin,
-			Hostname: "auth.example.org",
-			Issuer:   "https://idp.example.org/",
-			ClientID: "c1",
-			Portals:  map[string]string{"student": "https://student.example.org"},
+			Origin:          origin,
+			Hostname:        "auth.example.org",
+			Issuer:          "https://idp.example.org/",
+			ClientID:        "c1",
+			Assurance:       "cs-loa2",
+			PortalJWTSecret: "portal-jwt-secret",
+			Portals:         map[string]string{"student": "https://student.example.org"},
 		},
 		store: store,
 		turnstile: turnstileVerifier{
@@ -417,19 +419,18 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		core: &coreClient{
 			baseURL: coreServer.URL, secret: "core-secret-1", http: coreServer.Client(),
 		},
-		mailer: &resendMailer{
-			apiKey: "resend-test-key", from: "CertiScholar <noreply@certischolar.company>",
-			authOrigin: origin, endpoint: resendServer.URL, http: resendServer.Client(),
-		},
 	}
 
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 
-	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+	post := func(path string, body map[string]any, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(string(raw)))
 		req.Header.Set("Content-Type", "application/json")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
@@ -440,6 +441,13 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		"identifier": "student@lpu.in", "password": "Password123", "turnstile_token": "bad-tok",
 	}); rec.Code != http.StatusForbidden {
 		t.Fatalf("bad turnstile got %d, want 403", rec.Code)
+	}
+
+	// Privileged role cannot obtain gateway session via password login even if Core slips through.
+	if rec := post("/v1/auth/login", map[string]any{
+		"identifier": "staff-bypass@lpu.in", "password": "Password123", "turnstile_token": "tok-staff",
+	}); rec.Code != http.StatusForbidden {
+		t.Fatalf("privileged password login bypass got %d, want 403", rec.Code)
 	}
 
 	// Register creates Redis session and sets cookie.
@@ -459,23 +467,38 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		t.Fatalf("replayed turnstile got %d, want 403", replay.Code)
 	}
 
-	// Valid login succeeds.
+	// Valid login succeeds and portal-token mints a short-lived portal JWT.
 	login := post("/v1/auth/login", map[string]any{
 		"identifier": "12319901", "password": "Password123", "turnstile_token": "tok-login",
 	})
 	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), "https://student.example.org") {
 		t.Fatalf("login failed: %d %s", login.Code, login.Body.String())
 	}
+	sessCookie := findCookie(t, login, sessionCookie, int(sessionTTL.Seconds()))
 
-	// Forgot password dispatches code via Resend without leaking code in HTTP JSON.
+	ptReq := httptest.NewRequest(http.MethodGet, origin+"/v1/auth/portal-token?portal=student", nil)
+	ptReq.AddCookie(sessCookie)
+	ptRec := httptest.NewRecorder()
+	mux.ServeHTTP(ptRec, ptReq)
+	if ptRec.Code != http.StatusOK || !strings.Contains(ptRec.Body.String(), `"access_token"`) {
+		t.Fatalf("portal-token failed: %d %s", ptRec.Code, ptRec.Body.String())
+	}
+
+	// Requesting a mismatched portal role fails 403.
+	wrongPortalReq := httptest.NewRequest(http.MethodGet, origin+"/v1/auth/portal-token?portal=admin", nil)
+	wrongPortalReq.AddCookie(sessCookie)
+	wrongPortalRec := httptest.NewRecorder()
+	mux.ServeHTTP(wrongPortalRec, wrongPortalReq)
+	if wrongPortalRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-portal token got %d, want 403", wrongPortalRec.Code)
+	}
+
+	// Forgot password delegates cleanly to Core outbox without leaking codes.
 	forgot := post("/v1/auth/password/forgot", map[string]any{
 		"identifier": "student@lpu.in", "turnstile_token": "tok-forgot",
 	})
 	if forgot.Code != http.StatusOK || strings.Contains(forgot.Body.String(), "482910") {
 		t.Fatalf("forgot response invalid or leaked code: %d %s", forgot.Code, forgot.Body.String())
-	}
-	if sentEmailPayload == nil || !strings.Contains(sentEmailPayload["html"].(string), "482910") {
-		t.Fatalf("Resend email did not include 6-digit recovery code: %+v", sentEmailPayload)
 	}
 
 	// Reset password confirms against Core.
@@ -484,5 +507,18 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	})
 	if reset.Code != http.StatusOK {
 		t.Fatalf("reset failed: %d %s", reset.Code, reset.Body.String())
+	}
+
+	// Logout revokes session in Redis & notifies Core, invalidating subsequent portal-token calls.
+	logoutRec := post("/v1/auth/logout", nil, sessCookie)
+	if logoutRec.Code != http.StatusOK || !logoutCalled.Load() {
+		t.Fatalf("logout failed or did not notify Core: %d called=%v", logoutRec.Code, logoutCalled.Load())
+	}
+	afterLogoutReq := httptest.NewRequest(http.MethodGet, origin+"/v1/auth/portal-token", nil)
+	afterLogoutReq.AddCookie(sessCookie)
+	afterLogoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(afterLogoutRec, afterLogoutReq)
+	if afterLogoutRec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked session portal-token got %d, want 401", afterLogoutRec.Code)
 	}
 }

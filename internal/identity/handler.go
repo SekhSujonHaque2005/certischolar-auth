@@ -2,15 +2,19 @@ package identity
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -28,7 +32,6 @@ type Service struct {
 	turnstile turnstileVerifier
 	oidc      *oidcClient
 	core      *coreClient
-	mailer    *resendMailer
 }
 
 func NewService(ctx context.Context, config Config, store *redis.Client) (*Service, error) {
@@ -46,7 +49,6 @@ func NewService(ctx context.Context, config Config, store *redis.Client) (*Servi
 		config: config, store: store, oidc: provider,
 		turnstile: turnstileVerifier{client: client, endpoint: turnstileEndpoint, secret: config.TurnstileKey, hostname: config.Hostname},
 		core:      newCoreClient(config.CoreURL, config.CoreSecret),
-		mailer:    newResendMailer(config.ResendAPIKey, config.ResendFrom, config.Origin),
 	}, nil
 }
 
@@ -54,6 +56,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/oidc/start", s.start)
 	mux.HandleFunc("GET /v1/auth/oidc/callback", s.callback)
 	mux.HandleFunc("GET /v1/auth/session", s.session)
+	mux.HandleFunc("GET /v1/auth/portal-token", s.portalToken)
 	mux.HandleFunc("POST /v1/auth/logout", s.logout)
 	if s.core != nil {
 		mux.HandleFunc("POST /v1/auth/login", s.login)
@@ -93,7 +96,33 @@ func (s *Service) verifyTurnstileAndConsume(ctx context.Context, token, action s
 	return http.StatusOK, "", true
 }
 
+func isPrivilegedRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "reviewer", "committee", "admin":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) hasRequiredAssurance(claims identityClaims) bool {
+	if !isPrivilegedRole(claims.PrimaryRole) {
+		return true
+	}
+	if strings.TrimSpace(claims.Assurance) == "" {
+		return false
+	}
+	if s.config.Assurance != "" && claims.Assurance != s.config.Assurance {
+		return false
+	}
+	return true
+}
+
 func (s *Service) establishSession(w http.ResponseWriter, r *http.Request, claims identityClaims) (string, int) {
+	if !s.hasRequiredAssurance(claims) {
+		slog.Warn("sign-in denied", "reason", "missing_staff_mfa_assurance", "role", claims.PrimaryRole)
+		return "", http.StatusForbidden
+	}
 	if previous := credentialFromCookie(r, sessionCookie); previous != "" {
 		if err := deleteState(r.Context(), s.store, s.key("session", previous)); err != nil {
 			slog.Warn("sign-in unavailable", "dependency", "session_store")
@@ -103,6 +132,9 @@ func (s *Service) establishSession(w http.ResponseWriter, r *http.Request, claim
 	var randomID [32]byte
 	rand.Read(randomID[:])
 	sessionID := base64.RawURLEncoding.EncodeToString(randomID[:])
+	var sidBytes [16]byte
+	rand.Read(sidBytes[:])
+	claims.SessionID = base64.RawURLEncoding.EncodeToString(sidBytes[:])
 	created, err := putState(r.Context(), s.store, s.key("session", sessionID), claims, sessionTTL)
 	if err != nil || !created {
 		slog.Warn("sign-in unavailable", "dependency", "session_store")
@@ -231,6 +263,10 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	destination, status := s.establishSession(w, r, claims)
+	if status == http.StatusForbidden {
+		writeError(w, http.StatusForbidden, "Staff, reviewer, committee, and administrator accounts must sign in via institutional SSO with MFA.")
+		return
+	}
 	if status != http.StatusOK {
 		s.unavailable(w)
 		return
@@ -284,6 +320,10 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	destination, status := s.establishSession(w, r, claims)
+	if status == http.StatusForbidden {
+		writeError(w, http.StatusForbidden, "Staff, reviewer, committee, and administrator accounts must sign in via institutional SSO with MFA.")
+		return
+	}
 	if status != http.StatusOK {
 		s.unavailable(w)
 		return
@@ -307,7 +347,7 @@ func (s *Service) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, ua := requestMeta(r)
-	issued, code, err := s.core.requestReset(r.Context(), map[string]any{
+	_, code, err := s.core.requestReset(r.Context(), map[string]any{
 		"identifier": input.Identifier,
 		"client_ip":  ip,
 		"user_agent": ua,
@@ -316,18 +356,9 @@ func (s *Service) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Password recovery is temporarily unavailable. Try again.")
 		return
 	}
-	if issued.Issued {
-		if s.mailer == nil {
-			slog.Warn("password recovery email skipped", "reason", "mailer_unconfigured")
-		} else if err := s.mailer.sendResetCode(r.Context(), issued.Email, issued.Name, issued.Code, issued.ExpiresMinutes); err != nil {
-			slog.Warn("password recovery email failed", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "Could not deliver recovery email right now. Try again.")
-			return
-		}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sent":    true,
-		"message": "If an active account matches that ID or email, a 6-digit recovery code has been emailed.",
+		"message": "If an eligible account matches that ID or email, recovery instructions have been queued for delivery.",
 	})
 }
 
@@ -393,6 +424,99 @@ func (s *Service) session(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Service) portalToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.TrimSpace(s.config.PortalJWTSecret) == "" {
+		writeError(w, http.StatusServiceUnavailable, "Portal token signing is not configured.")
+		return
+	}
+	id := credentialFromCookie(r, sessionCookie)
+	if id == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]bool{"authenticated": false})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), redisTimeout)
+	defer cancel()
+	if revoked, revErr := s.store.Get(ctx, s.key("revoked", id)).Result(); revErr == nil && revoked != "" {
+		setCookie(w, sessionCookie, "", -1)
+		writeJSON(w, http.StatusUnauthorized, map[string]bool{"authenticated": false})
+		return
+	}
+	data, err := s.store.Get(ctx, s.key("session", id)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		setCookie(w, sessionCookie, "", -1)
+		writeJSON(w, http.StatusUnauthorized, map[string]bool{"authenticated": false})
+		return
+	}
+	var claims identityClaims
+	if err != nil || json.Unmarshal(data, &claims) != nil {
+		s.unavailable(w)
+		return
+	}
+	if !s.hasRequiredAssurance(claims) {
+		setCookie(w, sessionCookie, "", -1)
+		writeError(w, http.StatusForbidden, "Institutional SSO with MFA is required for this portal.")
+		return
+	}
+	requestedPortal := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("portal")))
+	if requestedPortal != "" && requestedPortal != claims.PrimaryRole {
+		writeError(w, http.StatusForbidden, "Your role does not permit access to the requested portal.")
+		return
+	}
+	destination, allowed := s.config.Portals[claims.PrimaryRole]
+	if !allowed {
+		setCookie(w, sessionCookie, "", -1)
+		writeJSON(w, http.StatusUnauthorized, map[string]bool{"authenticated": false})
+		return
+	}
+	if claims.SessionID == "" {
+		claims.SessionID = id
+	}
+	const portalTTL = 5 * time.Minute
+	token, err := signPortalJWT(s.config.PortalJWTSecret, s.config.Origin, claims, portalTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed issuing portal assertion.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token": token,
+		"token_type":   "Bearer",
+		"expires_in":   int(portalTTL.Seconds()),
+		"portal_url":   destination,
+		"claims":       claims,
+	})
+}
+
+func signPortalJWT(secret, issuer string, claims identityClaims, ttl time.Duration) (string, error) {
+	now := time.Now().Unix()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	bodyBytes, err := json.Marshal(map[string]any{
+		"iss":          issuer,
+		"aud":          "certischolar-core",
+		"sub":          claims.UserID,
+		"user_id":      claims.UserID,
+		"sid":          claims.SessionID,
+		"tenant_id":    claims.TenantID,
+		"email":        claims.Email,
+		"name":         claims.Name,
+		"primary_role": claims.PrimaryRole,
+		"roles":        []string{claims.PrimaryRole},
+		"acr":          claims.Assurance,
+		"auth_time":    claims.AuthTime,
+		"iat":          now,
+		"exp":          now + int64(ttl.Seconds()),
+	})
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(bodyBytes)
+	signingInput := fmt.Sprintf("%s.%s", header, payload)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(signingInput))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return signingInput + "." + sig, nil
+}
+
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	if id := credentialFromCookie(r, sessionCookie); id != "" {
 		var claims identityClaims
@@ -405,9 +529,12 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 			s.unavailable(w)
 			return
 		}
-		if claims.Email != "" {
-			s.core.recordAudit(r.Context(), "LOGOUT", "success", claims.Email, claims.PrimaryRole, "session", "User signed out.", r)
+		_, _ = putState(r.Context(), s.store, s.key("revoked", id), true, sessionTTL)
+		sid := claims.SessionID
+		if sid == "" {
+			sid = id
 		}
+		s.core.revokeLogout(r.Context(), sid, claims.UserID, claims.Email, sessionTTL, r)
 	}
 	setCookie(w, sessionCookie, "", -1)
 	writeJSON(w, http.StatusOK, map[string]bool{"logged_out": true})

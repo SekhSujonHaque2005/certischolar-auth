@@ -26,12 +26,11 @@ type Config struct {
 	RoleGroups    map[string]string
 	PublicSiteURL string
 	RecoveryURL   string
-	CoreURL       string
-	CoreSecret    string
-	ResendAPIKey  string
-	ResendFrom    string
-	Portals       map[string]string
-	Redis         *redis.Options
+	CoreURL         string
+	CoreSecret      string
+	PortalJWTSecret string
+	Portals         map[string]string
+	Redis           *redis.Options
 }
 
 func LoadConfig() (Config, error) {
@@ -132,13 +131,12 @@ func LoadConfig() (Config, error) {
 			return Config{}, errors.New("CORE_INTERNAL_SECRET is required when CORE_INTERNAL_URL is set")
 		}
 	}
-	resendKey, err := readSetting("RESEND_API_KEY")
+	portalJWTSecret, err := readSetting("AUTH_JWT_SECRET")
 	if err != nil {
 		return Config{}, err
 	}
-	resendFrom := strings.TrimSpace(os.Getenv("RESEND_FROM_EMAIL"))
-	if resendFrom == "" {
-		resendFrom = "CertiScholar <noreply@certischolar.company>"
+	if portalJWTSecret == "" {
+		portalJWTSecret = coreSecret
 	}
 
 	return Config{
@@ -148,7 +146,7 @@ func LoadConfig() (Config, error) {
 		ClientSecret: settings["OIDC_CLIENT_SECRET"], Assurance: settings["OIDC_REQUIRED_ACR"],
 		ACRClaim: acrClaim, GroupsClaim: groupsClaim,
 		RoleGroups: groups, PublicSiteURL: settings["PUBLIC_SITE_URL"], RecoveryURL: recoveryURL,
-		CoreURL: coreURL, CoreSecret: coreSecret, ResendAPIKey: resendKey, ResendFrom: resendFrom,
+		CoreURL: coreURL, CoreSecret: coreSecret, PortalJWTSecret: portalJWTSecret,
 		Portals: portals, Redis: options,
 	}, nil
 }

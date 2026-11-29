@@ -24,9 +24,7 @@ type coreUserResponse struct {
 
 type coreResetIssueResponse struct {
 	Issued         bool   `json:"issued"`
-	Email          string `json:"email"`
-	Name           string `json:"name"`
-	Code           string `json:"code"`
+	OutboxID       string `json:"outbox_id"`
 	ExpiresMinutes int    `json:"expires_minutes"`
 	Error          string `json:"error"`
 }
@@ -146,6 +144,21 @@ func (c *coreClient) requestReset(ctx context.Context, payload map[string]any) (
 func (c *coreClient) confirmReset(ctx context.Context, payload map[string]any) (int, string, error) {
 	code, msg, err := c.postJSON(ctx, "/internal/v1/auth/password-reset/confirm", payload, nil)
 	return code, msg, err
+}
+
+func (c *coreClient) revokeLogout(ctx context.Context, sid, userID, email string, ttl time.Duration, r *http.Request) {
+	if c == nil {
+		return
+	}
+	ip, ua := requestMeta(r)
+	_, _, _ = c.postJSON(ctx, "/internal/v1/auth/logout", map[string]any{
+		"sid":         sid,
+		"user_id":     userID,
+		"email":       email,
+		"ttl_seconds": int(ttl.Seconds()),
+		"client_ip":   ip,
+		"user_agent":  ua,
+	}, nil)
 }
 
 func (c *coreClient) recordAudit(ctx context.Context, eventType, outcome, email, role, provider, detail string, r *http.Request) {
