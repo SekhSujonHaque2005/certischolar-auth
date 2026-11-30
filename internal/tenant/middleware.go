@@ -1,13 +1,16 @@
 package tenant
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 )
 
-// Middleware restricts the browser-facing gateway to its own origin.
-func Middleware(next http.Handler, publicOrigin string) http.Handler {
+// Middleware allows configured portal origins to exchange sessions and sign out.
+func Middleware(next http.Handler, publicOrigin string, portalOrigins ...string) http.Handler {
 	policy := "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; " +
 		"script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; " +
 		"connect-src 'self'; img-src 'self'; style-src 'self' https://fonts.googleapis.com; " +
@@ -24,6 +27,9 @@ func Middleware(next http.Handler, publicOrigin string) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		if strings.HasPrefix(r.URL.Path, "/v1/auth/") {
 			w.Header().Set("Cache-Control", "no-store")
+			var id [16]byte
+			rand.Read(id[:])
+			w.Header().Set("X-Request-ID", hex.EncodeToString(id[:]))
 		}
 
 		safeMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -49,6 +55,33 @@ func Middleware(next http.Handler, publicOrigin string) http.Handler {
 		}
 
 		requestOrigin := r.Header.Get("Origin")
+		var portalMethod string
+		switch r.URL.Path {
+		case "/v1/auth/portal-token":
+			portalMethod = http.MethodGet
+		case "/v1/auth/logout":
+			portalMethod = http.MethodPost
+		}
+		if portalMethod != "" {
+			w.Header().Add("Vary", "Origin")
+		}
+		if portalMethod != "" && requestOrigin != "" && requestOrigin != origin {
+			if !slices.Contains(portalOrigins, requestOrigin) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "Invalid portal origin.", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", requestOrigin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") == portalMethod {
+				w.Header().Set("Access-Control-Allow-Methods", portalMethod)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.Method == portalMethod {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
 		originRequired := publicOrigin != "" || requestOrigin != ""
 		if !safeMethod && ((originRequired && requestOrigin != origin) || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
 			http.Error(w, "Invalid request origin.", http.StatusForbidden)

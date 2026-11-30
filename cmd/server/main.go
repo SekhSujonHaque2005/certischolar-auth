@@ -102,6 +102,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	address, origin := ":"+port, ""
+	var portalOrigins []string
 	switch os.Getenv("AUTH_MODE") {
 	case "development":
 		address = "127.0.0.1:" + port
@@ -121,7 +122,12 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		registerHealth(mux, func(ctx context.Context) error { return store.Ping(ctx).Err() })
+		registerHealth(mux, func(ctx context.Context) error {
+			if err := store.Ping(ctx).Err(); err != nil {
+				return err
+			}
+			return service.CoreReady(ctx)
+		})
 		service.RegisterRoutes(mux)
 		if config.CoreURL != "" {
 			web.RegisterHybridRoutes(mux, config.SiteKey, config.PublicSiteURL)
@@ -129,6 +135,7 @@ func main() {
 			web.RegisterIdentityRoutes(mux, config.SiteKey, config.PublicSiteURL, config.RecoveryURL)
 		}
 		origin = config.Origin
+		portalOrigins = config.PortalOrigins()
 	default:
 		log.Fatal("AUTH_MODE must be production or development")
 	}
@@ -138,7 +145,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              address,
-		Handler:           tenant.Middleware(mux, origin),
+		Handler:           tenant.Middleware(mux, origin, portalOrigins...),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      15 * time.Second,

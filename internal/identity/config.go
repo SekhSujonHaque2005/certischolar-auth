@@ -13,19 +13,19 @@ import (
 )
 
 type Config struct {
-	Origin        string
-	Hostname      string
-	SiteKey       string
-	TurnstileKey  string
-	Issuer        string
-	ClientID      string
-	ClientSecret  string
-	Assurance     string
-	ACRClaim      string
-	GroupsClaim   string
-	RoleGroups    map[string]string
-	PublicSiteURL string
-	RecoveryURL   string
+	Origin          string
+	Hostname        string
+	SiteKey         string
+	TurnstileKey    string
+	Issuer          string
+	ClientID        string
+	ClientSecret    string
+	Assurance       string
+	ACRClaim        string
+	GroupsClaim     string
+	RoleGroups      map[string]string
+	PublicSiteURL   string
+	RecoveryURL     string
 	CoreURL         string
 	CoreSecret      string
 	PortalJWTSecret string
@@ -135,8 +135,8 @@ func LoadConfig() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if portalJWTSecret == "" {
-		portalJWTSecret = coreSecret
+	if coreURL != "" && (len(portalJWTSecret) < 32 || portalJWTSecret == coreSecret) {
+		return Config{}, errors.New("AUTH_JWT_SECRET must be a separate secret of at least 32 bytes when Core is configured")
 	}
 
 	return Config{
@@ -173,6 +173,22 @@ func httpsURL(value string) (*url.URL, error) {
 		return nil, errors.New("invalid HTTPS URL")
 	}
 	return u, nil
+}
+
+func portalOrigin(destination string) string {
+	u, err := httpsURL(destination)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host)
+}
+
+func (c Config) PortalOrigins() []string {
+	origins := make([]string, 0, len(c.Portals))
+	for _, destination := range c.Portals {
+		origins = append(origins, portalOrigin(destination))
+	}
+	return origins
 }
 
 func isTurnstileTestKey(key string) bool {

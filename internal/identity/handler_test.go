@@ -334,6 +334,7 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	var logoutCalled atomic.Bool
+	var rejectLogout atomic.Bool
 	turnstileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		tok := r.Form.Get("response")
@@ -354,6 +355,14 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	t.Cleanup(turnstileServer.Close)
 
 	coreServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/session/" {
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+			return
+		}
 		if r.Header.Get("X-Internal-Secret") != "core-secret-1" {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -362,7 +371,7 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		case "/internal/v1/auth/register":
 			writeJSON(w, http.StatusCreated, map[string]any{
 				"user": map[string]any{
-					"user_id": "u-1", "tenant_id": "lpu-main",
+					"user_id": "u-1", "tenant_id": "lpu-main", "session_version": "0",
 					"email": "student@lpu.in", "reg_id": "12319901",
 					"name": "Asha", "primary_role": "student",
 				},
@@ -381,7 +390,7 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"user": map[string]any{
-					"user_id": "u-1", "tenant_id": "lpu-main",
+					"user_id": "u-1", "tenant_id": "lpu-main", "session_version": "0",
 					"email": "student@lpu.in", "reg_id": "12319901",
 					"name": "Asha", "primary_role": "student",
 				},
@@ -393,6 +402,10 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		case "/internal/v1/auth/password-reset/confirm":
 			writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
 		case "/internal/v1/auth/logout":
+			if rejectLogout.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			logoutCalled.Store(true)
 			writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 		default:
@@ -510,6 +523,16 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	}
 
 	// Logout revokes session in Redis & notifies Core, invalidating subsequent portal-token calls.
+	rejectLogout.Store(true)
+	if rec := post("/v1/auth/logout", nil, sessCookie); rec.Code != http.StatusServiceUnavailable || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("logout should retain its retry credential on Core failure: %d", rec.Code)
+	}
+	blocked := httptest.NewRecorder()
+	mux.ServeHTTP(blocked, ptReq)
+	if blocked.Code != http.StatusServiceUnavailable {
+		t.Fatalf("revoking session should stop issuing tokens: %d", blocked.Code)
+	}
+	rejectLogout.Store(false)
 	logoutRec := post("/v1/auth/logout", nil, sessCookie)
 	if logoutRec.Code != http.StatusOK || !logoutCalled.Load() {
 		t.Fatalf("logout failed or did not notify Core: %d called=%v", logoutRec.Code, logoutCalled.Load())

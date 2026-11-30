@@ -36,7 +36,12 @@ func newCoreClient(baseURL, secret string) *coreClient {
 	return &coreClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		secret:  secret,
-		http:    &http.Client{Timeout: 8 * time.Second},
+		http: &http.Client{
+			Timeout: 8 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -72,8 +77,10 @@ func (c *coreClient) postJSON(ctx context.Context, path string, payload any, out
 	if err != nil {
 		return resp.StatusCode, "", err
 	}
-	if out != nil {
-		_ = json.Unmarshal(body, out)
+	if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := json.Unmarshal(body, out); err != nil {
+			return resp.StatusCode, "", err
+		}
 	}
 	var errPayload struct {
 		Error string `json:"error"`
@@ -91,6 +98,7 @@ func (c *coreClient) register(ctx context.Context, payload map[string]any) (iden
 	if code != http.StatusCreated {
 		return identityClaims{}, code, msg, errors.New("core registration rejected")
 	}
+	res.User.Assurance, res.User.AuthTime = "", 0
 	return res.User, code, "", nil
 }
 
@@ -103,6 +111,7 @@ func (c *coreClient) verify(ctx context.Context, payload map[string]any) (identi
 	if code != http.StatusOK {
 		return identityClaims{}, code, msg, errors.New("core credential check failed")
 	}
+	res.User.Assurance, res.User.AuthTime = "", 0
 	return res.User, code, "", nil
 }
 
@@ -132,6 +141,10 @@ func (c *coreClient) syncOIDC(ctx context.Context, claims identityClaims, r *htt
 	if code != http.StatusOK {
 		return claims, code, errors.New("oidc sync rejected")
 	}
+	if res.User.PrimaryRole != claims.PrimaryRole || res.User.TenantID != claims.TenantID {
+		return claims, http.StatusForbidden, errors.New("OIDC assignment differs from Core")
+	}
+	res.User.Assurance, res.User.AuthTime = claims.Assurance, claims.AuthTime
 	return res.User, http.StatusOK, nil
 }
 
@@ -146,19 +159,70 @@ func (c *coreClient) confirmReset(ctx context.Context, payload map[string]any) (
 	return code, msg, err
 }
 
-func (c *coreClient) revokeLogout(ctx context.Context, sid, userID, email string, ttl time.Duration, r *http.Request) {
-	if c == nil {
-		return
-	}
+func (c *coreClient) revokeLogout(ctx context.Context, claims identityClaims, r *http.Request) error {
 	ip, ua := requestMeta(r)
-	_, _, _ = c.postJSON(ctx, "/internal/v1/auth/logout", map[string]any{
-		"sid":         sid,
-		"user_id":     userID,
-		"email":       email,
-		"ttl_seconds": int(ttl.Seconds()),
+	var response struct {
+		Revoked bool `json:"revoked"`
+	}
+	status, _, err := c.postJSON(ctx, "/internal/v1/auth/logout", map[string]any{
+		"sid":         claims.SessionID,
+		"user_id":     claims.UserID,
+		"email":       claims.Email,
+		"ttl_seconds": int(sessionTTL.Seconds()),
 		"client_ip":   ip,
 		"user_agent":  ua,
-	}, nil)
+	}, &response)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK || !response.Revoked {
+		return errors.New("core session revocation was rejected")
+	}
+	return nil
+}
+
+func (c *coreClient) validatePortalToken(ctx context.Context, token string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/auth/session/", nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var result struct {
+			Authenticated bool `json:"authenticated"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result); err != nil {
+			return false, err
+		}
+		return result.Authenticated, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return false, nil
+	default:
+		return false, errors.New("core session validation unavailable")
+	}
+}
+
+func (c *coreClient) ready(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/readyz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("Core is not ready")
+	}
+	return nil
 }
 
 func (c *coreClient) recordAudit(ctx context.Context, eventType, outcome, email, role, provider, detail string, r *http.Request) {

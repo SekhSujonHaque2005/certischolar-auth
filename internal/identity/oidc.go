@@ -29,22 +29,24 @@ type loginTransaction struct {
 }
 
 type identityClaims struct {
-	UserID      string   `json:"user_id,omitempty"`
-	SessionID   string   `json:"sid,omitempty"`
-	Subject     string   `json:"sub,omitempty"`
-	Issuer      string   `json:"iss,omitempty"`
-	TenantID    string   `json:"tenant_id"`
-	Email       string   `json:"email"`
-	RegID       string   `json:"reg_id,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	GivenName   string   `json:"given_name,omitempty"`
-	FamilyName  string   `json:"family_name,omitempty"`
-	Nickname    string   `json:"nickname,omitempty"`
-	Picture     string   `json:"picture,omitempty"`
-	Assurance   string   `json:"acr,omitempty"`
-	AuthTime    int64    `json:"auth_time,omitempty"`
-	Groups      []string `json:"groups,omitempty"`
-	PrimaryRole string   `json:"primary_role"`
+	UserID           string   `json:"user_id,omitempty"`
+	SessionID        string   `json:"sid,omitempty"`
+	SessionStartedAt int64    `json:"session_started_at,omitempty"`
+	SessionVersion   string   `json:"session_version,omitempty"`
+	Subject          string   `json:"sub,omitempty"`
+	Issuer           string   `json:"iss,omitempty"`
+	TenantID         string   `json:"tenant_id"`
+	Email            string   `json:"email"`
+	RegID            string   `json:"reg_id,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	GivenName        string   `json:"given_name,omitempty"`
+	FamilyName       string   `json:"family_name,omitempty"`
+	Nickname         string   `json:"nickname,omitempty"`
+	Picture          string   `json:"picture,omitempty"`
+	Assurance        string   `json:"acr,omitempty"`
+	AuthTime         int64    `json:"auth_time,omitempty"`
+	Groups           []string `json:"groups,omitempty"`
+	PrimaryRole      string   `json:"primary_role"`
 }
 
 type providerClaims struct {

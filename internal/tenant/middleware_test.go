@@ -42,3 +42,32 @@ func TestProductionOriginPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestPortalOriginAccess(t *testing.T) {
+	const portal = "https://student.example.org"
+	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), "https://auth.example.org", portal)
+	for _, tt := range []struct {
+		path, method, origin string
+		want                 int
+	}{
+		{"/v1/auth/portal-token", http.MethodGet, portal, http.StatusNoContent},
+		{"/v1/auth/logout", http.MethodPost, portal, http.StatusNoContent},
+		{"/v1/auth/login", http.MethodPost, portal, http.StatusForbidden},
+		{"/v1/auth/portal-token", http.MethodGet, "https://other.example.org", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tt.method, "https://auth.example.org"+tt.path, nil)
+		req.Header.Set("Origin", tt.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-site")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Fatalf("%s %s from %s returned %d, want %d", tt.method, tt.path, tt.origin, rec.Code, tt.want)
+		}
+		if tt.want == http.StatusNoContent && (rec.Header().Get("Access-Control-Allow-Origin") != portal ||
+			rec.Header().Get("Access-Control-Allow-Credentials") != "true") {
+			t.Fatalf("portal response lacks credentialed CORS headers: %v", rec.Header())
+		}
+	}
+}

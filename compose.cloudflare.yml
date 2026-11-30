@@ -22,10 +22,15 @@ services:
       OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
       TURNSTILE_SECRET_KEY_FILE: /run/secrets/turnstile_secret_key
       AUTH_REDIS_URL_FILE: /run/secrets/auth_redis_url
+      CORE_INTERNAL_URL: ${CORE_INTERNAL_URL:?Set the HTTPS Core API URL}
+      CORE_INTERNAL_SECRET_FILE: /run/secrets/core_internal_secret
+      AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
     secrets:
       - oidc_client_secret
       - turnstile_secret_key
       - auth_redis_url
+      - core_internal_secret
+      - auth_jwt_secret
 
   tunnel:
     image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
@@ -45,5 +50,9 @@ secrets:
     file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/turnstile_secret_key
   auth_redis_url:
     file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/auth_redis_url
+  core_internal_secret:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/core_internal_secret
+  auth_jwt_secret:
+    file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/auth_jwt_secret
   tunnel_token:
     file: ${AUTH_SECRETS_DIR:?Set the path to the auth secrets directory}/tunnel_token

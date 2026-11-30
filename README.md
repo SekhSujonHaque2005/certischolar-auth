@@ -15,9 +15,9 @@ Open [localhost:8080](http://localhost:8080). This mode binds to loopback by def
 
 - The server requires Turnstile Siteverify success for the configured hostname and `login` action. Redis prevents duplicate challenge redemption across gateway replicas. Verification or state-store errors stop sign-in.
 - OIDC uses authorization code flow with PKCE S256, browser-bound single-use state, nonce, and fresh authentication. The gateway checks the signed ID token's issuer, audience, expiry, verified email, and configured `acr` before mapping an IdP-managed group to a role. Ambiguous role assignments are denied.
-- The gateway holds the session in Redis for up to 15 minutes. The browser receives a host-only, Secure, HttpOnly cookie. Logout revokes that gateway session. Reauthentication replaces the current browser session. An IdP-side account or group change can take up to the session lifetime to affect an existing gateway session.
-- Enrollment, authenticator recovery, institutional identity proofing, and DPDP consent records belong to the approved enrollment and IdP workflows. In production, `/register` leads to sign-in for provisioned accounts.
-- Portal links contain no credentials. Each destination must enforce its own IdP session and server-side role and tenant authorization. The current production gateway is scoped to the LPU pilot tenant (`lpu-main`). Portal session integration and CS-SRS-002 AT-FR-004 evidence for token rotation and account lockout remain pending.
+- The gateway holds a browser session in Redis for up to 15 minutes and uses a host-only, Secure, HttpOnly cookie. Logout and session replacement require Core to acknowledge revocation. A password reset invalidates assertions minted from previous gateway sessions.
+- Staff sign-in and recovery use the institutional IdP. The connected Core configuration also supports the approved password workflow for eligible student and agency accounts. Five consecutive failures temporarily disable password sign-in for that account for 15 minutes. Password recovery remains available.
+- Portal links carry the destination only. Portal builds request a role-bound assertion using credentialed requests over HTTPS. Gateway assertions last up to five minutes, and Core checks the active user, role, tenant, and session on each protected request. The gateway currently scopes OIDC sign-in to the LPU pilot tenant (`lpu-main`).
 
 | Route | Purpose |
 | --- | --- |
@@ -25,8 +25,9 @@ Open [localhost:8080](http://localhost:8080). This mode binds to loopback by def
 | `POST /v1/auth/oidc/start` | Verify Turnstile and start OIDC |
 | `GET /v1/auth/oidc/callback` | Redeem the authorization code and issue the gateway session |
 | `GET /v1/auth/session` | Inspect the current browser session |
+| `GET /v1/auth/portal-token?portal=<role>` | Exchange the gateway session for a Core-validated portal assertion |
 | `POST /v1/auth/logout` | Revoke the current browser session |
-| `GET /healthz`, `GET /readyz` | Liveness and Redis readiness |
+| `GET /healthz`, `GET /readyz` | Liveness and Redis and Core readiness |
 
 ## Cloudflare staging deployment
 
@@ -41,11 +42,13 @@ Open [localhost:8080](http://localhost:8080). This mode binds to loopback by def
  http.request.uri.path eq "/v1/auth/oidc/start")
 ```
 
-Copy [.env.example](.env.example) to a deployment environment file and replace its example values. Use a dedicated, authenticated Redis 6.2+ endpoint with certificate-verified TLS and no public ingress. Provide its URL in `auth_redis_url` using `rediss://`. Inject the OIDC client secret, Turnstile secret, Redis URL, and Tunnel token as read-only files from the deployment secret manager. Place those files outside the repository and make them readable by container UID `65532` on the Linux host. The Compose service mounts only the secrets it uses.
+Copy [.env.example](.env.example) to a deployment environment file and replace its example values. Use a dedicated, authenticated Redis 6.2+ endpoint with certificate-verified TLS and no public ingress. Provide its URL in `auth_redis_url` using `rediss://`. Use the two separate secret files `core_internal_secret` and `auth_jwt_secret` for Core service calls and portal assertion signing. Set the corresponding `CORE_INTERNAL_SECRET` and `AUTH_JWT_SECRET` in Core. Set Core's `AUTH_PORTAL_ISSUER` to the exact `AUTH_PUBLIC_ORIGIN` and configure the same `OIDC_REQUIRED_ACR` in both services. Place the runtime secret files outside the repository and make them readable by container UID `65532` on the Linux host.
 
 ```sh
 docker compose --env-file .env.cloudflare -f compose.cloudflare.yml config --quiet
 docker compose --env-file .env.cloudflare -f compose.cloudflare.yml up -d --build
 ```
 
-Set `VITE_AUTH_PORTAL_URL` on the public site's build to the deployed HTTPS auth origin. In staging, verify with provisioned identities that each role reaches its intended portal, a weaker IdP assurance is denied, logout invalidates the gateway session, the origin is inaccessible directly, WAF controls are active, and the auth hostname serves no cached login or session responses. Check Cloudflare security events, Turnstile analytics, IdP audit events, and gateway dependency warnings during rollout. Keep callback query strings, cookies, and secrets out of log exports. Update the pinned Go and cloudflared image digests as security fixes become available. Roll back to a previously verified production image or take the auth hostname out of service if needed.
+Set `VITE_AUTH_PORTAL_URL` to the deployed HTTPS auth origin on the public site and all five portal builds. The Auth and portal hostnames must share the same HTTPS site so the browser can send the host-only session cookie to Auth. Deploy compatible Core and Auth versions together. Existing gateway sessions issued before the assertion contract change require a new sign-in.
+
+In staging, verify that each role reaches its intended portal, weaker IdP assurance is denied, and cross-tenant requests are rejected. Verify logout and password reset against a previously issued assertion, including a Core outage followed by a logout retry. Capture this with the institutional IdP and WAF controls as evidence for AT-FR-004. Keep callback query strings, cookies, and secrets out of log exports.
