@@ -92,4 +92,11 @@ func TestHybridRoutesServePasswordAndOptionalSSO(t *testing.T) {
 			t.Fatalf("GET %s did not render expected strict hybrid template", path)
 		}
 	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+	jsRec := httptest.NewRecorder()
+	mux.ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Body.String(), "if (els.quickHeading)") {
+		t.Fatalf("expected /assets/app.js to guard missing #quick-heading element in hybrid mode (status=%d)", jsRec.Code)
+	}
 }

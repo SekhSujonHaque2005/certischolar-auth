@@ -339,7 +339,9 @@
   els.forgotIdentifierLabel.textContent = cfg.identifierLabel;
   els.forgotIdentifier.placeholder = cfg.identifierPlaceholder;
   els.resetIdentifier.placeholder = cfg.identifierPlaceholder;
-  els.quickHeading.textContent = cfg.quickHeading;
+  if (els.quickHeading) {
+    els.quickHeading.textContent = cfg.quickHeading;
+  }
 
   if (cfg.allowRegister) {
     els.regIdLabel.textContent = cfg.regIdLabel;
