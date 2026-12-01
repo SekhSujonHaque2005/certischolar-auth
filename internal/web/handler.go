@@ -61,6 +61,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", serveConsole)
 	mux.HandleFunc("GET /login", serveConsole)
 	mux.HandleFunc("GET /register", serveConsole)
+	mux.HandleFunc("GET /accept-invitation", serveConsole)
 	mux.HandleFunc("GET /forgot-password", serveConsole)
 	mux.HandleFunc("GET /reset-password", serveConsole)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(sub))))
@@ -88,6 +89,7 @@ func RegisterHybridRoutes(mux *http.ServeMux, siteKey, publicSiteURL string) {
 	mux.HandleFunc("GET /{$}", serveHybrid)
 	mux.HandleFunc("GET /login", serveHybrid)
 	mux.HandleFunc("GET /register", serveHybrid)
+	mux.HandleFunc("GET /accept-invitation", serveHybrid)
 	mux.HandleFunc("GET /forgot-password", serveHybrid)
 	mux.HandleFunc("GET /reset-password", serveHybrid)
 	for _, name := range []string{

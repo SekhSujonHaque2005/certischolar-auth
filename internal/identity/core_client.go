@@ -102,6 +102,19 @@ func (c *coreClient) register(ctx context.Context, payload map[string]any) (iden
 	return res.User, code, "", nil
 }
 
+func (c *coreClient) acceptInvitation(ctx context.Context, payload map[string]any) (identityClaims, int, string, error) {
+	var res coreUserResponse
+	code, msg, err := c.postJSON(ctx, "/internal/v1/auth/accept-invitation", payload, &res)
+	if err != nil {
+		return identityClaims{}, http.StatusServiceUnavailable, "The institutional account service is temporarily unavailable.", err
+	}
+	if code != http.StatusCreated {
+		return identityClaims{}, code, msg, errors.New("core invitation activation rejected")
+	}
+	res.User.Assurance, res.User.AuthTime = "", 0
+	return res.User, code, "", nil
+}
+
 func (c *coreClient) verify(ctx context.Context, payload map[string]any) (identityClaims, int, string, error) {
 	var res coreUserResponse
 	code, msg, err := c.postJSON(ctx, "/internal/v1/auth/verify", payload, &res)

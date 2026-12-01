@@ -63,6 +63,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	if s.core != nil {
 		mux.HandleFunc("POST /v1/auth/login", s.login)
 		mux.HandleFunc("POST /v1/auth/register", s.register)
+		mux.HandleFunc("POST /v1/auth/accept-invitation", s.acceptInvitation)
 		mux.HandleFunc("POST /v1/auth/password/forgot", s.forgotPassword)
 		mux.HandleFunc("POST /v1/auth/password/reset", s.resetPassword)
 	}
@@ -328,6 +329,59 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 	destination, status := s.establishSession(w, r, claims, started)
 	if status == http.StatusForbidden {
 		writeError(w, http.StatusForbidden, "Staff, reviewer, committee, and administrator accounts must sign in via institutional SSO with MFA.")
+		return
+	}
+	if status != http.StatusOK {
+		s.unavailable(w)
+		return
+	}
+	writeBrowserSession(w, http.StatusCreated, claims, destination)
+}
+
+func (s *Service) acceptInvitation(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	var input struct {
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+		Token    string `json:"turnstile_token"`
+	}
+	if !decodeStrictJSON(w, r, &input) {
+		writeError(w, http.StatusBadRequest, "Invalid staff invitation activation request.")
+		return
+	}
+	email := strings.TrimSpace(strings.ToLower(input.Email))
+	name := strings.TrimSpace(input.Name)
+	if email == "" || name == "" || len(input.Password) < 8 {
+		writeError(w, http.StatusBadRequest, "Enter your invited email, full name, and a password of at least 8 characters.")
+		return
+	}
+	if status, msg, ok := s.verifyTurnstileAndConsume(r.Context(), input.Token, "accept_invitation"); !ok {
+		writeError(w, status, msg)
+		return
+	}
+	ip, ua := requestMeta(r)
+	claims, code, msg, err := s.core.acceptInvitation(r.Context(), map[string]any{
+		"email":      email,
+		"name":       name,
+		"password":   input.Password,
+		"client_ip":  ip,
+		"user_agent": ua,
+	})
+	if err != nil {
+		if msg == "" {
+			msg = "Could not activate that staff invitation. Check that your email matches an open invite."
+		}
+		writeError(w, code, msg)
+		return
+	}
+	destination, status := s.establishSession(w, r, claims, started)
+	if status == http.StatusForbidden {
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"activated": true,
+			"user":      claims,
+			"message":   "Staff account activated. Sign in via University SSO to open your workspace.",
+		})
 		return
 	}
 	if status != http.StatusOK {

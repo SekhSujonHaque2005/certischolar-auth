@@ -202,6 +202,7 @@
 
   function resolveModeFromPath() {
     const path = window.location.pathname.toLowerCase();
+    if (path.includes('accept-invitation') && !cfg.allowRegister) return 'invite';
     if (path.includes('forgot-password')) return 'forgot';
     if (path.includes('reset-password')) return 'reset';
     if (path.includes('register') && cfg.allowRegister) return 'register';
@@ -270,6 +271,19 @@
     registerSubmit: document.getElementById('register-submit'),
     registerSubmitLabel: document.getElementById('register-submit-label'),
     toggleRegPass: document.getElementById('toggle-reg-password'),
+    staffInviteOpenWrap: document.getElementById('staff-invite-open-wrap'),
+    inviteOpenBtn: document.getElementById('invite-open-btn'),
+    inviteForm: document.getElementById('invite-form'),
+    inviteEmail: document.getElementById('invite-email'),
+    inviteName: document.getElementById('invite-name'),
+    invitePassword: document.getElementById('invite-password'),
+    toggleInvitePass: document.getElementById('toggle-invite-password'),
+    inviteStrengthBars: document.getElementById('invite-strength-bars'),
+    inviteStrengthLabel: document.getElementById('invite-strength-label'),
+    inviteTurnstileCard: document.getElementById('invite-turnstile-card'),
+    inviteSecurityCheck: document.getElementById('invite-security-check'),
+    inviteSubmit: document.getElementById('invite-submit'),
+    inviteSubmitLabel: document.getElementById('invite-submit-label'),
     forgotForm: document.getElementById('forgot-form'),
     forgotIdentifierLabel: document.getElementById('forgot-identifier-label'),
     forgotIdentifier: document.getElementById('forgot-identifier'),
@@ -350,6 +364,9 @@
   } else {
     els.authTabs.classList.add('cs-hidden');
     els.staffOnlyBadge.classList.remove('cs-hidden');
+    if (els.staffInviteOpenWrap) {
+      els.staffInviteOpenWrap.classList.remove('cs-hidden');
+    }
   }
 
   /* Interactive Liquid Glass Journey Strip with stable DOM buttons and gliding thumb */
@@ -547,15 +564,17 @@
 
   function setMode(nextMode, pushHistory) {
     if (nextMode === 'register' && !cfg.allowRegister) nextMode = 'login';
+    if (nextMode === 'invite' && cfg.allowRegister) nextMode = 'login';
     mode = nextMode;
     clearAlert();
 
     const isLogin = mode === 'login';
     const isReg = mode === 'register';
+    const isInvite = mode === 'invite';
     const isForgot = mode === 'forgot';
     const isReset = mode === 'reset';
     const isResetSuccess = mode === 'reset-success';
-    const isRecovery = isForgot || isReset || isResetSuccess;
+    const isRecovery = isInvite || isForgot || isReset || isResetSuccess;
 
     els.authTabs.classList.toggle('cs-hidden', isRecovery || !cfg.allowRegister);
     els.staffOnlyBadge.classList.toggle('cs-hidden', isRecovery || cfg.allowRegister);
@@ -568,11 +587,18 @@
     els.formHeader.classList.toggle('cs-hidden', isResetSuccess);
     els.loginForm.classList.toggle('cs-hidden', !isLogin);
     els.registerForm.classList.toggle('cs-hidden', !isReg);
+    if (els.inviteForm) els.inviteForm.classList.toggle('cs-hidden', !isInvite);
     els.forgotForm.classList.toggle('cs-hidden', !isForgot);
     els.resetForm.classList.toggle('cs-hidden', !isReset);
     els.resetSuccessPanel.classList.toggle('cs-hidden', !isResetSuccess);
 
-    if (isForgot) {
+    if (isInvite) {
+      els.headingPrefix.textContent = 'Activate your';
+      els.headingAccent.textContent = 'staff invite.';
+      els.headingSubtitle.textContent =
+        'Confirm your invited university email and choose your password to open your campus desk.';
+      document.title = 'CertiScholar Activate Staff Invite | Lovely Professional University';
+    } else if (isForgot) {
       if (!els.forgotIdentifier.value && els.loginIdentifier.value.trim()) {
         els.forgotIdentifier.value = els.loginIdentifier.value.trim();
       }
@@ -608,6 +634,7 @@
       const paths = {
         login: '/login',
         register: '/register',
+        invite: '/accept-invitation',
         forgot: '/forgot-password',
         reset: '/reset-password',
         'reset-success': '/reset-password',
@@ -630,6 +657,12 @@
   els.forgotOpenBtn.addEventListener('click', function () {
     setMode('forgot', true);
   });
+
+  if (els.inviteOpenBtn) {
+    els.inviteOpenBtn.addEventListener('click', function () {
+      setMode('invite', true);
+    });
+  }
 
   els.recoveryBackBtn.addEventListener('click', function () {
     setMode('login', true);
@@ -677,6 +710,9 @@
 
   wirePasswordToggle(els.toggleLoginPass, els.loginPassword);
   wirePasswordToggle(els.toggleRegPass, els.regPassword);
+  if (els.toggleInvitePass && els.invitePassword) {
+    wirePasswordToggle(els.toggleInvitePass, els.invitePassword);
+  }
   wirePasswordToggle(els.toggleResetPassword, els.resetPassword);
   wirePasswordToggle(els.toggleResetConfirm, els.resetConfirm);
 
@@ -698,6 +734,9 @@
   }
 
   wirePasswordStrength(els.regPassword, els.regStrengthBars, els.regStrengthLabel);
+  if (els.invitePassword && els.inviteStrengthBars && els.inviteStrengthLabel) {
+    wirePasswordStrength(els.invitePassword, els.inviteStrengthBars, els.inviteStrengthLabel);
+  }
   wirePasswordStrength(els.resetPassword, els.resetStrengthBars, els.resetStrengthLabel);
 
   function setButtonLoading(btn, labelEl, isLoading, busyText, idleText) {
@@ -730,6 +769,7 @@
     els.formHeader.classList.add('cs-hidden');
     els.loginForm.classList.add('cs-hidden');
     els.registerForm.classList.add('cs-hidden');
+    if (els.inviteForm) els.inviteForm.classList.add('cs-hidden');
     clearAlert();
 
     const user = data.user || {};
@@ -782,6 +822,7 @@
     scriptLoading: false,
     login: { widget: undefined, token: '', ready: false },
     register: { widget: undefined, token: '', ready: false },
+    invite: { widget: undefined, token: '', ready: false },
     forgot: { widget: undefined, token: '', ready: false },
   };
 
@@ -813,7 +854,7 @@
   function ensureVisibleTurnstile() {
     if (!turnstileState.scriptLoaded) {
       if (turnstileState.scriptLoading) return;
-      if (!els.securityCheck && !els.regSecurityCheck && !els.forgotSecurityCheck) return;
+      if (!els.securityCheck && !els.regSecurityCheck && !els.inviteSecurityCheck && !els.forgotSecurityCheck) return;
       turnstileState.scriptLoading = true;
       const script = document.createElement('script');
       script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
@@ -826,6 +867,7 @@
         turnstileState.scriptLoading = false;
         if (els.turnstileCard) els.turnstileCard.classList.add('cs-hidden');
         if (els.regTurnstileCard) els.regTurnstileCard.classList.add('cs-hidden');
+        if (els.inviteTurnstileCard) els.inviteTurnstileCard.classList.add('cs-hidden');
         if (els.forgotTurnstileCard) els.forgotTurnstileCard.classList.add('cs-hidden');
       };
       document.head.appendChild(script);
@@ -834,6 +876,8 @@
 
     if (mode === 'register') {
       mountTurnstileSlot(els.regSecurityCheck, els.regTurnstileCard, 'register', turnstileState.register);
+    } else if (mode === 'invite') {
+      mountTurnstileSlot(els.inviteSecurityCheck, els.inviteTurnstileCard, 'accept_invitation', turnstileState.invite);
     } else if (mode === 'forgot') {
       mountTurnstileSlot(els.forgotSecurityCheck, els.forgotTurnstileCard, 'forgot_password', turnstileState.forgot);
     } else if (mode === 'login') {
@@ -945,6 +989,79 @@
       setButtonLoading(els.registerSubmit, els.registerSubmitLabel, false, 'Creating account...', 'Create Account');
     }
   });
+
+  if (els.inviteForm) {
+    els.inviteForm.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      clearAlert();
+
+      const email = els.inviteEmail.value.trim().toLowerCase();
+      const name = els.inviteName.value.trim();
+      const password = els.invitePassword.value;
+
+      if (!email || !name || password.length < 8) {
+        showAlert('Enter your invited university email, full name, and a password of at least 8 characters.');
+        return;
+      }
+      if (turnstileState.invite.ready && !turnstileState.invite.token) {
+        showAlert('Please complete the security check above before activating your staff account.');
+        return;
+      }
+
+      setButtonLoading(
+        els.inviteSubmit,
+        els.inviteSubmitLabel,
+        true,
+        'Activating account...',
+        'Activate Staff Account'
+      );
+      try {
+        const res = await fetch('/v1/auth/accept-invitation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            email: email,
+            name: name,
+            password: password,
+            turnstile_token: turnstileState.invite.token,
+          }),
+        });
+        const data = await res.json();
+        setButtonLoading(
+          els.inviteSubmit,
+          els.inviteSubmitLabel,
+          false,
+          'Activating account...',
+          'Activate Staff Account'
+        );
+        if (!res.ok) {
+          showAlert(data.error || 'Could not activate your staff invitation. Verify that your email has an active invite.');
+          if (window.turnstile && turnstileState.invite.widget !== undefined) {
+            turnstileState.invite.token = '';
+            window.turnstile.reset(turnstileState.invite.widget);
+          }
+          return;
+        }
+        if (data.activated && !data.redirect_url) {
+          els.loginIdentifier.value = email;
+          setMode('login', true);
+          showAlert(data.message || 'Staff invitation activated. Please sign in with University SSO.');
+          return;
+        }
+        showAuthenticatedHandoff(data);
+      } catch (_) {
+        showAlert('Could not activate your invitation right now. Please check your connection and try again.');
+        setButtonLoading(
+          els.inviteSubmit,
+          els.inviteSubmitLabel,
+          false,
+          'Activating account...',
+          'Activate Staff Account'
+        );
+      }
+    });
+  }
 
   els.forgotForm.addEventListener('submit', async function (e) {
     e.preventDefault();

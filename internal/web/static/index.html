@@ -431,6 +431,11 @@
                 </button>
               </div>
 
+              <div id="staff-invite-open-wrap" class="cs-inline-row cs-hidden">
+                <span class="cs-trust-note">Have a staff invitation?</span>
+                <button id="invite-open-btn" class="cs-help-toggle" type="button">Activate your account</button>
+              </div>
+
               {{if not .IsHybrid}}
               <div id="quick-test-box" class="cs-quick-section">
                 <button id="quick-toggle-btn" class="cs-quick-toggle" type="button" aria-expanded="false">
@@ -574,6 +579,104 @@
                   <span class="cs-btn-roll-inner">
                     <span id="register-submit-label">Create Account</span>
                     <span aria-hidden="true">Create Account</span>
+                  </span>
+                </span>
+                <svg class="cs-btn-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12h14" />
+                  <path d="m12 5 7 7-7 7" />
+                </svg>
+              </button>
+            </form>
+
+            <!-- Staff Invitation Activation Form (portal=staff) -->
+            <form id="invite-form" class="cs-form cs-hidden" novalidate>
+              <div class="cs-field">
+                <label class="cs-label" for="invite-email">Invited University Email</label>
+                <div class="cs-input-wrap">
+                  <span class="cs-input-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <rect width="20" height="16" x="2" y="4" rx="2" />
+                      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                    </svg>
+                  </span>
+                  <input
+                    id="invite-email"
+                    class="cs-input has-leading"
+                    name="email"
+                    type="email"
+                    autocomplete="email"
+                    placeholder="staff.member@lpu.in"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="cs-field">
+                <label class="cs-label" for="invite-name">Full Name</label>
+                <div class="cs-input-wrap">
+                  <span class="cs-input-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                      <circle cx="12" cy="7" r="4" />
+                    </svg>
+                  </span>
+                  <input
+                    id="invite-name"
+                    class="cs-input has-leading"
+                    name="name"
+                    type="text"
+                    autocomplete="name"
+                    placeholder="Your full institutional name"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="cs-field">
+                <label class="cs-label" for="invite-password">Set Account Password</label>
+                <div class="cs-input-wrap">
+                  <span class="cs-input-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                    </svg>
+                  </span>
+                  <input
+                    id="invite-password"
+                    class="cs-input has-leading has-trailing"
+                    name="password"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="At least 8 characters"
+                    required
+                  />
+                  <button
+                    id="toggle-invite-password"
+                    class="cs-icon-btn"
+                    type="button"
+                    aria-label="Show password"
+                    aria-pressed="false"
+                  ></button>
+                </div>
+                <div class="cs-strength-row">
+                  <div id="invite-strength-bars" class="cs-strength-bars" data-score="0" aria-hidden="true">
+                    <span class="cs-strength-seg"></span>
+                    <span class="cs-strength-seg"></span>
+                    <span class="cs-strength-seg"></span>
+                  </div>
+                  <span id="invite-strength-label" class="cs-strength-label">Min 8 characters</span>
+                </div>
+              </div>
+
+              <div id="invite-turnstile-card" class="cs-check-card cs-check-card-compact">
+                <div id="invite-security-check" class="cs-turnstile-slot" data-sitekey="{{.SiteKey}}"></div>
+              </div>
+
+              <button id="invite-submit" class="cs-btn cs-btn-primary" type="submit">
+                <span class="cs-btn-roll">
+                  <span class="cs-btn-roll-inner">
+                    <span id="invite-submit-label">Activate Staff Account</span>
+                    <span aria-hidden="true">Activate Staff Account</span>
                   </span>
                 </span>
                 <svg class="cs-btn-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

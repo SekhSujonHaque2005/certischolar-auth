@@ -342,6 +342,8 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		switch tok {
 		case "tok-reg":
 			action = "register"
+		case "tok-invite":
+			action = "accept_invitation"
 		case "tok-forgot":
 			action = "forgot_password"
 		case "", "bad-tok":
@@ -374,6 +376,14 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 					"user_id": "u-1", "tenant_id": "lpu-main", "session_version": "0",
 					"email": "student@lpu.in", "reg_id": "12319901",
 					"name": "Asha", "primary_role": "student",
+				},
+			})
+		case "/internal/v1/auth/accept-invitation":
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"user": map[string]any{
+					"user_id": "u-rev", "tenant_id": "lpu-main", "session_version": "0",
+					"email": "invited.reviewer@lpu.in", "reg_id": "",
+					"name": "Invited Reviewer", "primary_role": "reviewer",
 				},
 			})
 		case "/internal/v1/auth/verify":
@@ -470,6 +480,15 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 	})
 	if reg.Code != http.StatusCreated {
 		t.Fatalf("register got %d: %s", reg.Code, reg.Body.String())
+	}
+
+	// Staff invitation activation succeeds even when portal=staff enforces SSO handoff.
+	inviteRec := post("/v1/auth/accept-invitation", map[string]any{
+		"email": "invited.reviewer@lpu.in", "name": "Invited Reviewer",
+		"password": "StaffPassword123", "turnstile_token": "tok-invite",
+	})
+	if inviteRec.Code != http.StatusCreated {
+		t.Fatalf("accept-invitation got %d: %s", inviteRec.Code, inviteRec.Body.String())
 	}
 	findCookie(t, reg, sessionCookie, int(sessionTTL.Seconds()))
 
