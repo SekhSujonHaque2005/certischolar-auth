@@ -815,6 +815,13 @@ body {
   color: var(--cs-ink);
 }
 
+.cs-label[data-required="true"]::after {
+  content: "*";
+  color: #dc2626;
+  font-weight: 700;
+  margin-left: 3px;
+}
+
 .cs-help-toggle {
   border: 0;
   background: transparent;

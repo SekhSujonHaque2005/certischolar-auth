@@ -335,7 +335,7 @@
 
             <form id="login-form" class="cs-form" novalidate>
               <div class="cs-field">
-                <label class="cs-label" for="login-identifier" id="login-identifier-label">
+                <label class="cs-label" data-required="true" for="login-identifier" id="login-identifier-label">
                   Registration Number or University Email
                 </label>
                 <div class="cs-input-wrap">
@@ -361,7 +361,7 @@
 
               <div class="cs-field">
                 <div class="cs-label-row">
-                  <label class="cs-label" for="login-password">Password</label>
+                  <label class="cs-label" data-required="true" for="login-password">Password</label>
                   <button id="forgot-open-btn" class="cs-help-toggle" type="button">
                     Forgot password?
                   </button>
@@ -456,7 +456,7 @@
             <form id="register-form" class="cs-form cs-hidden" novalidate>
               <div class="cs-field-grid">
                 <div class="cs-field">
-                  <label class="cs-label" for="reg-name">Full Name</label>
+                  <label class="cs-label" data-required="true" for="reg-name">Full Name</label>
                   <div class="cs-input-wrap">
                     <span class="cs-input-icon" aria-hidden="true">
                       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -477,7 +477,7 @@
                 </div>
 
                 <div class="cs-field">
-                  <label class="cs-label" for="reg-id" id="reg-id-label">
+                  <label class="cs-label" data-required="true" for="reg-id" id="reg-id-label">
                     LPU Registration Number
                   </label>
                   <div class="cs-input-wrap">
@@ -501,7 +501,7 @@
               </div>
 
               <div class="cs-field">
-                <label class="cs-label" for="reg-email">Email Address</label>
+                <label class="cs-label" data-required="true" for="reg-email">Email Address</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -522,7 +522,7 @@
               </div>
 
               <div class="cs-field">
-                <label class="cs-label" for="reg-password">Create Password</label>
+                <label class="cs-label" data-required="true" for="reg-password">Create Password</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -565,7 +565,7 @@
                   </svg>
                 </span>
                 <span class="cs-check-text">
-                  I consent to Lovely Professional University verifying my submitted academic records for scholarship review under campus privacy rules.
+                  I consent to Lovely Professional University verifying my submitted academic records for scholarship review under campus privacy rules.<span class="cs-required-star" aria-hidden="true">*</span>
                 </span>
               </label>
 
@@ -591,7 +591,7 @@
             <!-- Staff Invitation Activation Form (portal=staff) -->
             <form id="invite-form" class="cs-form cs-hidden" novalidate>
               <div class="cs-field">
-                <label class="cs-label" for="invite-email">Invited University Email</label>
+                <label class="cs-label" data-required="true" for="invite-email">Invited University Email</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -612,7 +612,7 @@
               </div>
 
               <div class="cs-field">
-                <label class="cs-label" for="invite-name">Full Name</label>
+                <label class="cs-label" data-required="true" for="invite-name">Full Name</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -633,7 +633,7 @@
               </div>
 
               <div class="cs-field">
-                <label class="cs-label" for="invite-password">Set Account Password</label>
+                <label class="cs-label" data-required="true" for="invite-password">Set Account Password</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -689,7 +689,7 @@
             <!-- Forgot Password Form -->
             <form id="forgot-form" class="cs-form cs-hidden" novalidate>
               <div class="cs-field">
-                <label class="cs-label" for="forgot-identifier" id="forgot-identifier-label">
+                <label class="cs-label" data-required="true" for="forgot-identifier" id="forgot-identifier-label">
                   Registration Number or University Email
                 </label>
                 <div class="cs-input-wrap">
@@ -747,7 +747,7 @@
               </div>
 
               <div id="reset-identifier-wrap" class="cs-field">
-                <label class="cs-label" for="reset-identifier">Registration Number or University Email</label>
+                <label class="cs-label" data-required="true" for="reset-identifier">Registration Number or University Email</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -770,7 +770,7 @@
 
               <div class="cs-field">
                 <div class="cs-label-row">
-                  <label class="cs-label" for="reset-code">6-digit Recovery Code</label>
+                  <label class="cs-label" data-required="true" for="reset-code">6-digit Recovery Code</label>
                   <button id="resend-reset-btn" class="cs-help-toggle" type="button">Request a new code</button>
                 </div>
                 <input
@@ -788,7 +788,7 @@
 
               <div class="cs-field-grid">
                 <div class="cs-field">
-                  <label class="cs-label" for="reset-password">New Password</label>
+                  <label class="cs-label" data-required="true" for="reset-password">New Password</label>
                   <div class="cs-input-wrap">
                     <span class="cs-input-icon" aria-hidden="true">
                       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -816,7 +816,7 @@
                 </div>
 
                 <div class="cs-field">
-                  <label class="cs-label" for="reset-confirm">Confirm Password</label>
+                  <label class="cs-label" data-required="true" for="reset-confirm">Confirm Password</label>
                   <div class="cs-input-wrap">
                     <span class="cs-input-icon" aria-hidden="true">
                       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
