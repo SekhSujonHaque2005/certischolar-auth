@@ -134,7 +134,11 @@
 
   const params = new URLSearchParams(window.location.search);
   const rawPortal = (params.get('portal') || 'student').toLowerCase();
-  const cfg = DOORWAYS[rawPortal] || DOORWAYS.student;
+  const normalizedPortal =
+    rawPortal === 'reviewer' || rawPortal === 'committee' || rawPortal === 'admin'
+      ? 'staff'
+      : rawPortal;
+  const cfg = DOORWAYS[normalizedPortal] || DOORWAYS.student;
 
   const form = document.getElementById('sign-in');
   const submit = document.getElementById('sso-submit');

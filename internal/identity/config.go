@@ -102,6 +102,17 @@ func LoadConfig() (Config, error) {
 		}
 		portals[role] = value
 	}
+	for _, role := range []string{"student", "reviewer", "committee", "admin", "agency"} {
+		if portals[role] != "" {
+			continue
+		}
+		value := strings.TrimSpace(os.Getenv(strings.ToUpper(role) + "_PORTAL_URL"))
+		if value != "" {
+			if _, err := httpsURL(value); err == nil {
+				portals[role] = value
+			}
+		}
+	}
 
 	recoveryURL := strings.TrimSpace(os.Getenv("OIDC_RECOVERY_URL"))
 	if recoveryURL != "" {

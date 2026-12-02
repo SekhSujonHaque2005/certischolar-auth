@@ -185,8 +185,18 @@
 
   const params = new URLSearchParams(window.location.search);
   const rawPortal = (params.get('portal') || 'student').toLowerCase();
-  const activePortal = PORTAL_CONTENT[rawPortal] ? rawPortal : 'student';
+  const normalizedPortal =
+    rawPortal === 'reviewer' || rawPortal === 'committee' || rawPortal === 'admin'
+      ? 'staff'
+      : rawPortal;
+  const activePortal = PORTAL_CONTENT[normalizedPortal] ? normalizedPortal : 'student';
   const cfg = PORTAL_CONTENT[activePortal];
+
+  function roleMatchesRequestedPortal(role, requested) {
+    if (!requested || requested === 'login') return true;
+    if (requested === 'staff') return role === 'reviewer' || role === 'committee' || role === 'admin';
+    return role === requested;
+  }
 
   const bodyData = document.body ? document.body.dataset : {};
   const isHybridProd = bodyData.hybridProd === 'true';
@@ -1181,7 +1191,10 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ turnstile_token: turnstileState.login.token }),
+          body: JSON.stringify({
+            turnstile_token: turnstileState.login.token,
+            portal: params.get('portal') ? rawPortal : '',
+          }),
         });
         const data = await res.json();
         if (!res.ok || !data.authorization_url) {
@@ -1212,8 +1225,13 @@
 
   if (isHybridProd && mode === 'login') {
     const signinErr = params.get('signin');
+    const explicitPortal = params.get('portal') ? rawPortal : '';
     if (signinErr === 'failed') {
-      showAlert('We could not verify that institutional sign-in. You can try again or use your email and password.');
+      showAlert(
+        activePortal === 'staff'
+          ? 'Could not complete SSO sign-in. Sign in with your seeded pilot staff account above or use an institutional SSO account linked with staff MFA.'
+          : 'We could not verify that institutional sign-in. You can try again or use your email and password.'
+      );
     } else if (signinErr === 'unavailable') {
       showAlert('The sign-in service is temporarily unavailable. Please try again.');
     } else {
@@ -1222,7 +1240,7 @@
           return r.ok ? r.json() : null;
         })
         .then(function (data) {
-          if (data && data.authenticated) {
+          if (data && data.authenticated && data.user && roleMatchesRequestedPortal(data.user.primary_role, explicitPortal)) {
             showAuthenticatedHandoff(data);
           }
         })

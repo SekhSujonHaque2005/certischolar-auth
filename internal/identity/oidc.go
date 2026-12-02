@@ -26,6 +26,7 @@ type loginTransaction struct {
 	Verifier  string `json:"verifier"`
 	Nonce     string `json:"nonce"`
 	StartedAt int64  `json:"started_at"`
+	Portal    string `json:"portal,omitempty"`
 }
 
 type identityClaims struct {

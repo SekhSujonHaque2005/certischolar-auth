@@ -154,7 +154,7 @@ func (c *coreClient) syncOIDC(ctx context.Context, claims identityClaims, r *htt
 	if code != http.StatusOK {
 		return claims, code, errors.New("oidc sync rejected")
 	}
-	if res.User.PrimaryRole != claims.PrimaryRole || res.User.TenantID != claims.TenantID {
+	if res.User.TenantID != claims.TenantID || (res.User.PrimaryRole != claims.PrimaryRole && !isPilotSeedAccount(res.User)) {
 		return claims, http.StatusForbidden, errors.New("OIDC assignment differs from Core")
 	}
 	res.User.Assurance, res.User.AuthTime = claims.Assurance, claims.AuthTime

@@ -232,10 +232,23 @@ func TestProductionSignInAndLogout(t *testing.T) {
 			}
 		})
 	}
-	flow = start("expired-flow", http.StatusOK)
+			flow = start("expired-flow", http.StatusOK)
 	redisServer.FastForward(transactionTTL + time.Second)
 	if response := callback(flow.Value, flow); response.Header().Get("Location") != "/login?signin=failed" {
 		t.Fatal("an expired flow was accepted")
+	}
+
+	staffBody, _ := json.Marshal(map[string]string{"turnstile_token": "staff-portal-flow", "portal": "staff"})
+	staffStart := request(http.MethodPost, "/v1/auth/oidc/start", string(staffBody), nil)
+	if staffStart.Code != http.StatusOK {
+		t.Fatalf("staff OIDC start returned %d", staffStart.Code)
+	}
+	staffCookie := findCookie(t, staffStart, flowCookie, int(transactionTTL.Seconds()))
+	staffCallback := callback("wrong-state-ignored", staffCookie)
+	_ = staffCallback
+	staffErrResp := request(http.MethodGet, callbackPath+"?error=access_denied&state="+url.QueryEscape(staffCookie.Value), "", staffCookie)
+	if staffErrResp.Header().Get("Location") != "/login?portal=staff&signin=failed" {
+		t.Fatalf("staff callback error redirected to %q, want /login?portal=staff&signin=failed", staffErrResp.Header().Get("Location"))
 	}
 }
 
@@ -398,6 +411,15 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 				})
 				return
 			}
+			if body["identifier"] == "reviewer.pilot@certischolar.company" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"user": map[string]any{
+						"user_id": "u-pilot-rev", "tenant_id": "lpu-main", "session_version": "0",
+						"email": "reviewer.pilot@certischolar.company", "name": "Verification Officer (Pilot)", "primary_role": "reviewer",
+					},
+				})
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"user": map[string]any{
 					"user_id": "u-1", "tenant_id": "lpu-main", "session_version": "0",
@@ -432,7 +454,10 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 			ClientID:        "c1",
 			Assurance:       "cs-loa2",
 			PortalJWTSecret: "portal-jwt-secret",
-			Portals:         map[string]string{"student": "https://student.example.org"},
+			Portals: map[string]string{
+				"student":  "https://student.example.org",
+				"reviewer": "https://reviewer.example.org",
+			},
 		},
 		store: store,
 		turnstile: turnstileVerifier{
@@ -471,6 +496,22 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 		"identifier": "staff-bypass@lpu.in", "password": "Password123", "turnstile_token": "tok-staff",
 	}); rec.Code != http.StatusForbidden {
 		t.Fatalf("privileged password login bypass got %d, want 403", rec.Code)
+	}
+
+	// Pilot seed staff account CAN sign in with password and mint a reviewer portal token.
+	pilotLogin := post("/v1/auth/login", map[string]any{
+		"identifier": "reviewer.pilot@certischolar.company", "password": "Password123", "turnstile_token": "tok-pilot-staff",
+	})
+	if pilotLogin.Code != http.StatusOK || !strings.Contains(pilotLogin.Body.String(), "https://reviewer.example.org") {
+		t.Fatalf("pilot staff login failed: %d %s", pilotLogin.Code, pilotLogin.Body.String())
+	}
+	pilotCookie := findCookie(t, pilotLogin, sessionCookie, int(sessionTTL.Seconds()))
+	pilotPtReq := httptest.NewRequest(http.MethodGet, origin+"/v1/auth/portal-token?portal=reviewer", nil)
+	pilotPtReq.AddCookie(pilotCookie)
+	pilotPtRec := httptest.NewRecorder()
+	mux.ServeHTTP(pilotPtRec, pilotPtReq)
+	if pilotPtRec.Code != http.StatusOK || !strings.Contains(pilotPtRec.Body.String(), `"access_token"`) {
+		t.Fatalf("pilot staff portal-token failed: %d %s", pilotPtRec.Code, pilotPtRec.Body.String())
 	}
 
 	// Register creates Redis session and sets cookie.
