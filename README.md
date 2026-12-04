@@ -1,54 +1,175 @@
-# CertiScholar Auth
+# CertiScholar Auth Gateway (`certischolar-auth`)
 
-The Go gateway signs users in through a maintained OpenID Connect identity provider, following the direction of CS-SRS-002 v3.2, ADR-004. Institutional provider selection and federation remain open under D-02. The gateway serves a browser login, checks Cloudflare Turnstile, validates IdP identity and assurance claims, and issues a revocable browser session.
+[![Live Auth](https://img.shields.io/badge/Live_Gateway-auth.certischolar.company-0f766e?style=for-the-badge)](https://auth.certischolar.company/login)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26-00add8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev/)
+[![Security](https://img.shields.io/badge/OIDC-PKCE_S256_+_Turnstile-111827?style=for-the-badge)](https://openid.net/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
-## Local preview
+`certischolar-auth` is the **Go Authentication Gateway** for the CertiScholar platform (following **CS-SRS-002 v3.2, ADR-004**). It serves role-aware sign-in, registration, password reset, and staff invitation activation pages, verifies Cloudflare Turnstile bot protection, runs OIDC authorization code flow with PKCE S256, maintains 15-minute revocable sessions in Redis, and exchanges HTTP-only browser cookies for short-lived portal JWT assertions validated by `certischolar-core`.
+
+Note: Clicking the preview image below opens the live authentication portal at `auth.certischolar.company` in the current tab (use `Ctrl + Click` or middle-click to open in a new tab).
+
+[![CertiScholar Auth Gateway Sign-In UI](docs/screenshots/auth-login.png)](https://auth.certischolar.company/login)
+
+---
+
+## Table of Contents
+
+- [Why This Service Exists](#why-this-service-exists)
+- [Authentication Flow](#authentication-flow)
+- [Routes and Endpoints](#routes-and-endpoints)
+- [Security Guarantees](#security-guarantees)
+- [Technology Stack](#technology-stack)
+- [Quick Start (Local Preview)](#quick-start-local-preview)
+- [Environment Variables](#environment-variables)
+- [Cloudflare Staging Deployment](#cloudflare-staging-deployment)
+- [Project Structure](#project-structure)
+- [Verification](#verification)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Why This Service Exists
+
+Separating authentication into a hardened Go gateway keeps identity tokens, Cloudflare Turnstile siteverify calls, OIDC state/nonce stores, and session revocation out of browser bundle JavaScript and isolates session handling from Django business logic.
+
+---
+
+## Authentication Flow
+
+```mermaid
+sequenceDiagram
+    participant User as User Browser
+    participant Auth as certischolar-auth (:8080)
+    participant Edge as Cloudflare Turnstile / IdP
+    participant Redis as Redis Session Store
+    participant Core as certischolar-core (:8000)
+
+    User->>Auth: Open /login or /accept-invitation
+    User->>Auth: Submit Credentials + Turnstile Token (or OIDC Start)
+    Auth->>Edge: Verify Turnstile / Exchange OIDC Code (PKCE S256)
+    Auth->>Core: Validate User / Accept Staff Invite (/internal/v1/auth/*)
+    Auth->>Redis: Store 15-min Session Cookie (Secure, HttpOnly)
+    User->>Auth: GET /v1/auth/portal-token?portal=<role>
+    Auth-->>User: Short-lived Signed Portal JWT Assertion (5 min)
+    User->>Core: REST Requests (Authorization: Bearer <assertion>)
+```
+
+---
+
+## Routes and Endpoints
+
+| Route | Purpose |
+| :--- | :--- |
+| `GET /login` | Render the role-scoped production sign-in page |
+| `GET /accept-invitation` | Render staff account activation (`email`, 8-char `invite_code`, name, password) |
+| `POST /v1/auth/oidc/start` | Verify Turnstile and initiate OIDC PKCE flow |
+| `GET /v1/auth/oidc/callback` | Redeem authorization code, check `acr`/`groups`, issue gateway session |
+| `POST /v1/auth/login` | Turnstile-checked credential sign-in routed via Core internal auth |
+| `POST /v1/auth/register` | Eligible student/agency account creation with notice versioning |
+| `POST /v1/auth/accept-invitation` | Activate invited reviewer/committee accounts with verification code |
+| `GET /v1/auth/session` | Inspect active browser gateway session |
+| `GET /v1/auth/portal-token?portal=<role>` | Exchange gateway cookie for a Core-validated portal assertion |
+| `POST /v1/auth/logout` | Revoke Redis gateway session and notify Core revocation log |
+| `GET /healthz`, `GET /readyz` | Liveness and Redis + Core readiness probes |
+
+---
+
+## Security Guarantees
+
+- **Bot & Replay Protection**: Requires Cloudflare Turnstile Siteverify pass on `login`, `register`, and `accept_invitation`; Redis prevents token replay across gateway replicas.
+- **OIDC PKCE S256**: Enforces single-use browser-bound `state`, `nonce`, `max_age=0`, verified email, `OIDC_REQUIRED_ACR`, and unambiguous administrator-managed `groups` claims.
+- **Revocable Sessions & Lockouts**: Holds gateway sessions in Redis (`15 min` lifetime, host-only `Secure`, `HttpOnly` cookie), issues `5 min` assertions, locks password attempts for 15 minutes after 5 consecutive failures, and invalidates prior assertions on logout or password reset.
+- **Role & Tenant Isolation**: Currently scopes OIDC sign-in to the LPU pilot tenant (`lpu-main`) while requiring explicit invitation + 8-character code validation on `/accept-invitation`.
+
+---
+
+## Technology Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Language & HTTP | Go 1.26 (`net/http`, standard library router & static embed) |
+| Security & Tokens | OIDC PKCE S256, HMAC JWT portal assertions, Cloudflare Turnstile Siteverify |
+| State Store & Testing | Redis (`miniredis/v2` for unit tests), Docker, Cloudflare Tunnel |
+
+---
+
+## Quick Start (Local Preview)
 
 ```powershell
 $env:AUTH_MODE = 'development'
 go run ./cmd/server
 ```
+Open `http://localhost:8080`. Development preview binds to loopback by default, using sample accounts and an ephemeral signing key (no Redis required).
 
-Open [localhost:8080](http://localhost:8080). This mode binds to loopback by default and uses in-memory sample accounts and a signing key generated at startup. The root Compose file also publishes the preview only on host loopback.
+---
 
-## Production sign-in
+## Environment Variables
 
-- The server requires Turnstile Siteverify success for the configured hostname and `login` action. Redis prevents duplicate challenge redemption across gateway replicas. Verification or state-store errors stop sign-in.
-- OIDC uses authorization code flow with PKCE S256, browser-bound single-use state, nonce, and fresh authentication. The gateway checks the signed ID token's issuer, audience, expiry, verified email, and configured `acr` before mapping an IdP-managed group to a role. Ambiguous role assignments are denied.
-- The gateway holds a browser session in Redis for up to 15 minutes and uses a host-only, Secure, HttpOnly cookie. Logout and session replacement require Core to acknowledge revocation. A password reset invalidates assertions minted from previous gateway sessions.
-- Staff sign-in and recovery use the institutional IdP. The connected Core configuration also supports the approved password workflow for eligible student and agency accounts. Five consecutive failures temporarily disable password sign-in for that account for 15 minutes. Password recovery remains available.
-- Portal links carry the destination only. Portal builds request a role-bound assertion using credentialed requests over HTTPS. Gateway assertions last up to five minutes, and Core checks the active user, role, tenant, and session on each protected request. The gateway currently scopes OIDC sign-in to the LPU pilot tenant (`lpu-main`).
+| Variable | Description |
+| :--- | :--- |
+| `AUTH_PUBLIC_ORIGIN` | Public HTTPS origin (`https://auth.certischolar.company`) |
+| `PUBLIC_SITE_URL` | Public web origin (`https://certischolar.company`) |
+| `*_PORTAL_URL` | Deployed portal origins (`STUDENT_`, `REVIEWER_`, `COMMITTEE_`, `ADMIN_`, `AGENCY_`) |
+| `TURNSTILE_SITE_KEY` | Public Cloudflare Turnstile widget key |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_REQUIRED_ACR`, `OIDC_ROLE_GROUPS` | Identity Provider OIDC discovery, client, assurance claim, and group-to-role map |
+| `CORE_INTERNAL_URL` | Internal Core REST URL for credential, invite, and revocation callbacks |
+| `AUTH_SECRETS_DIR` | Directory holding secret files (`oidc_client_secret`, `turnstile_secret_key`, `auth_redis_url`, `core_internal_secret`, `auth_jwt_secret`, `tunnel_token`) |
 
-| Route | Purpose |
-| --- | --- |
-| `GET /login` | Render the production sign-in page |
-| `POST /v1/auth/oidc/start` | Verify Turnstile and start OIDC |
-| `GET /v1/auth/oidc/callback` | Redeem the authorization code and issue the gateway session |
-| `GET /v1/auth/session` | Inspect the current browser session |
-| `GET /v1/auth/portal-token?portal=<role>` | Exchange the gateway session for a Core-validated portal assertion |
-| `POST /v1/auth/logout` | Revoke the current browser session |
-| `GET /healthz`, `GET /readyz` | Liveness and Redis and Core readiness |
+---
 
-## Cloudflare staging deployment
+## Cloudflare Staging Deployment
 
-1. Create a confidential OIDC web client with the exact redirect URI `https://<auth-host>/v1/auth/oidc/callback` and the `client_secret_basic` token endpoint authentication method. Enable code flow with PKCE and configure the provider to require a phishing-resistant factor, such as a passkey or hardware security key. Map the provider's exact signed assurance value to `OIDC_REQUIRED_ACR`. Confirm that the provider returns `acr`, `auth_time` for `max_age=0`, `email_verified`, and an administrator-managed `groups` claim in the ID token for the configured client. Use immutable group IDs and scope app assignments at the IdP.
-2. Create a managed Turnstile widget restricted to the auth hostname. Keep separate Cloudflare widgets and provider clients for staging and production. [Cloudflare Turnstile setup](https://developers.cloudflare.com/turnstile/get-started/)
-3. Create a remotely managed Cloudflare Tunnel. Publish the auth hostname to `http://auth:8080` on the Compose network and preserve the public Host header. Redirect HTTP to HTTPS at the edge. Keep inbound access to the gateway closed. [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) · [Tunnel tokens](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/)
-4. On the auth hostname, enable managed WAF rules available on the zone plan and add a rate limit for OIDC starts. Enable URL normalization for incoming requests and traffic to the origin. Use the rule below and count by visitor IP. Use a Block action with a threshold and window tuned against staging traffic, including campus NAT. Apply a cache bypass rule for the entire auth hostname. [URL normalization](https://developers.cloudflare.com/rules/normalization/) · [WAF rate limiting](https://developers.cloudflare.com/waf/rate-limiting-rules/) · [Cache eligibility](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
-5. Apply Cloudflare Access to the separate admin, reviewer, and committee portal hostnames with explicit staff groups and security-key MFA. Keep application-side role and tenant authorization on each protected portal. [Cloudflare Access MFA](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/mfa-requirements/)
-
-```text
-(http.host eq "auth.example.org" and http.request.method eq "POST" and
- http.request.uri.path eq "/v1/auth/oidc/start")
-```
-
-Copy [.env.example](.env.example) to a deployment environment file and replace its example values. Use a dedicated, authenticated Redis 6.2+ endpoint with certificate-verified TLS and no public ingress. Provide its URL in `auth_redis_url` using `rediss://`. Use the two separate secret files `core_internal_secret` and `auth_jwt_secret` for Core service calls and portal assertion signing. Set the corresponding `CORE_INTERNAL_SECRET` and `AUTH_JWT_SECRET` in Core. Set Core's `AUTH_PORTAL_ISSUER` to the exact `AUTH_PUBLIC_ORIGIN` and configure the same `OIDC_REQUIRED_ACR` in both services. Place the runtime secret files outside the repository and make them readable by container UID `65532` on the Linux host.
+1. Register a confidential OIDC web client (`redirect_uri`: `https://<auth-host>/v1/auth/oidc/callback`, `client_secret_basic`, PKCE enabled, phishing-resistant MFA such as passkey/hardware key) and align `OIDC_REQUIRED_ACR`, `auth_time`, `email_verified`, and immutable `groups`.
+2. Provision a hostname-restricted managed Turnstile widget ([Turnstile docs](https://developers.cloudflare.com/turnstile/get-started/)).
+3. Terminate ingress through a Cloudflare Tunnel pointing to `http://auth:8080`, preserving the public `Host` header and enforcing HTTPS.
+4. Enable Cloudflare WAF rate limiting on `POST /v1/auth/oidc/start`, URL normalization, and Cache Bypass across the auth hostname, plus Cloudflare Access MFA on staff portal hostnames.
+5. Configure TLS Redis (`rediss://`) without eviction, mount secrets readable by UID `65532`, share a parent domain with all portals so host-only cookies exchange cleanly, and deploy with:
 
 ```sh
 docker compose --env-file .env.cloudflare -f compose.cloudflare.yml config --quiet
 docker compose --env-file .env.cloudflare -f compose.cloudflare.yml up -d --build
 ```
 
-Set `VITE_AUTH_PORTAL_URL` to the deployed HTTPS auth origin on the public site and all five portal builds. The Auth and portal hostnames must share the same HTTPS site so the browser can send the host-only session cookie to Auth. Deploy compatible Core and Auth versions together. Existing gateway sessions issued before the assertion contract change require a new sign-in.
+Verify role isolation, rejection of weak `acr` claims, cross-tenant rejection, and logout/password-reset revocation against Core as evidence for `AT-FR-004`.
 
-In staging, verify that each role reaches its intended portal, weaker IdP assurance is denied, and cross-tenant requests are rejected. Verify logout and password reset against a previously issued assertion, including a Core outage followed by a logout retry. Capture this with the institutional IdP and WAF controls as evidence for AT-FR-004. Keep callback query strings, cookies, and secrets out of log exports.
+---
+
+## Project Structure
+
+```text
+certischolar-auth/
+├── cmd/server/             # Entrypoint for Go HTTP/HTTPS gateway
+├── internal/
+│   ├── auth/               # Session, JWT assertions, Turnstile, OIDC handlers
+│   ├── identity/           # Core client, login/register/invite handlers + tests
+│   ├── tenant/             # Portal URL & origin routing validation
+│   └── web/                # Embedded index.html, app.js, static auth UI assets
+├── compose.cloudflare.yml  # Hardened Cloudflare Tunnel + secret mount deployment
+├── Dockerfile              # Non-root production container build
+├── .env.example            # Production configuration template
+└── go.mod                  # Go 1.26 dependencies
+```
+
+---
+
+## Verification
+
+```bash
+go test ./...
+```
+
+---
+
+## Contributing
+
+1. Run `go test ./...` across `cmd/server`, `internal/auth`, `internal/identity`, `internal/tenant`, and `internal/web` after any route, UI, or Core client change.
+2. Never log Turnstile tokens, callback query strings, cookies, or secrets.
+3. Update static UI assets in `internal/web/static/` cleanly with `aria-live` status feedback and zero emoji.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE). See the root [CertiScholar Workspace README](https://github.com/SekhSujonHaque2005/workspace-CertiScholar-) for sibling services.
