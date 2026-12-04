@@ -184,7 +184,7 @@
   };
 
   const params = new URLSearchParams(window.location.search);
-  const rawPortal = (params.get('portal') || 'student').toLowerCase();
+  const rawPortal = (params.get('portal') || (window.location.pathname.toLowerCase().includes('accept-invitation') ? 'staff' : 'student')).toLowerCase();
   const normalizedPortal =
     rawPortal === 'reviewer' || rawPortal === 'committee' || rawPortal === 'admin'
       ? 'staff'
@@ -212,7 +212,7 @@
 
   function resolveModeFromPath() {
     const path = window.location.pathname.toLowerCase();
-    if (path.includes('accept-invitation') && !cfg.allowRegister) return 'invite';
+    if (path.includes('accept-invitation')) return 'invite';
     if (path.includes('forgot-password')) return 'forgot';
     if (path.includes('reset-password')) return 'reset';
     if (path.includes('register') && cfg.allowRegister) return 'register';
@@ -285,6 +285,7 @@
     inviteOpenBtn: document.getElementById('invite-open-btn'),
     inviteForm: document.getElementById('invite-form'),
     inviteEmail: document.getElementById('invite-email'),
+    inviteCode: document.getElementById('invite-code'),
     inviteName: document.getElementById('invite-name'),
     invitePassword: document.getElementById('invite-password'),
     toggleInvitePass: document.getElementById('toggle-invite-password'),
@@ -574,7 +575,6 @@
 
   function setMode(nextMode, pushHistory) {
     if (nextMode === 'register' && !cfg.allowRegister) nextMode = 'login';
-    if (nextMode === 'invite' && cfg.allowRegister) nextMode = 'login';
     mode = nextMode;
     clearAlert();
 
@@ -603,10 +603,16 @@
     els.resetSuccessPanel.classList.toggle('cs-hidden', !isResetSuccess);
 
     if (isInvite) {
+      if (els.inviteEmail && !els.inviteEmail.value && params.get('email')) {
+        els.inviteEmail.value = params.get('email').trim();
+      }
+      if (els.inviteCode && !els.inviteCode.value && params.get('code')) {
+        els.inviteCode.value = params.get('code').trim().toUpperCase();
+      }
       els.headingPrefix.textContent = 'Activate your';
       els.headingAccent.textContent = 'staff invite.';
       els.headingSubtitle.textContent =
-        'Confirm your invited university email and choose your password to open your campus desk.';
+        'Confirm your invited email, verification code, and password to open your campus desk.';
       document.title = 'CertiScholar Activate Staff Invite | Lovely Professional University';
     } else if (isForgot) {
       if (!els.forgotIdentifier.value && els.loginIdentifier.value.trim()) {
@@ -1006,11 +1012,12 @@
       clearAlert();
 
       const email = els.inviteEmail.value.trim().toLowerCase();
+      const inviteCode = els.inviteCode ? els.inviteCode.value.trim().toUpperCase() : '';
       const name = els.inviteName.value.trim();
       const password = els.invitePassword.value;
 
-      if (!email || !name || password.length < 8) {
-        showAlert('Enter your invited university email, full name, and a password of at least 8 characters.');
+      if (!email || !inviteCode || !name || password.length < 8) {
+        showAlert('Enter your invited university email, verification code, full name, and a password of at least 8 characters.');
         return;
       }
       if (turnstileState.invite.ready && !turnstileState.invite.token) {
@@ -1032,6 +1039,7 @@
           credentials: 'include',
           body: JSON.stringify({
             email: email,
+            invite_code: inviteCode,
             name: name,
             password: password,
             turnstile_token: turnstileState.invite.token,

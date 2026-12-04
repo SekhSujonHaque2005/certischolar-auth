@@ -612,6 +612,27 @@
               </div>
 
               <div class="cs-field">
+                <label class="cs-label" data-required="true" for="invite-code">Verification Code</label>
+                <div class="cs-input-wrap">
+                  <span class="cs-input-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <rect width="18" height="14" x="3" y="5" rx="3" />
+                      <path d="M7 12h10" />
+                    </svg>
+                  </span>
+                  <input
+                    id="invite-code"
+                    class="cs-input has-leading"
+                    name="invite_code"
+                    type="text"
+                    autocomplete="one-time-code"
+                    placeholder="8-character code from your invite email"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div class="cs-field">
                 <label class="cs-label" data-required="true" for="invite-name">Full Name</label>
                 <div class="cs-input-wrap">
                   <span class="cs-input-icon" aria-hidden="true">

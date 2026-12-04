@@ -381,19 +381,21 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) {
 func (s *Service) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var input struct {
-		Email    string `json:"email"`
-		Name     string `json:"name"`
-		Password string `json:"password"`
-		Token    string `json:"turnstile_token"`
+		Email      string `json:"email"`
+		InviteCode string `json:"invite_code"`
+		Name       string `json:"name"`
+		Password   string `json:"password"`
+		Token      string `json:"turnstile_token"`
 	}
 	if !decodeStrictJSON(w, r, &input) {
 		writeError(w, http.StatusBadRequest, "Invalid staff invitation activation request.")
 		return
 	}
 	email := strings.TrimSpace(strings.ToLower(input.Email))
+	inviteCode := strings.ToUpper(strings.TrimSpace(input.InviteCode))
 	name := strings.TrimSpace(input.Name)
-	if email == "" || name == "" || len(input.Password) < 8 {
-		writeError(w, http.StatusBadRequest, "Enter your invited email, full name, and a password of at least 8 characters.")
+	if email == "" || name == "" || len(input.Password) < 8 || inviteCode == "" {
+		writeError(w, http.StatusBadRequest, "Enter your invited email, verification code, full name, and a password of at least 8 characters.")
 		return
 	}
 	if status, msg, ok := s.verifyTurnstileAndConsume(r.Context(), input.Token, "accept_invitation"); !ok {
@@ -402,11 +404,12 @@ func (s *Service) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	ip, ua := requestMeta(r)
 	claims, code, msg, err := s.core.acceptInvitation(r.Context(), map[string]any{
-		"email":      email,
-		"name":       name,
-		"password":   input.Password,
-		"client_ip":  ip,
-		"user_agent": ua,
+		"email":       email,
+		"invite_code": inviteCode,
+		"name":        name,
+		"password":    input.Password,
+		"client_ip":   ip,
+		"user_agent":  ua,
 	})
 	if err != nil {
 		if msg == "" {

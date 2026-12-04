@@ -525,7 +525,7 @@ func TestHybridPasswordRegisterLoginAndForgotResetWithTurnstile(t *testing.T) {
 
 	// Staff invitation activation succeeds even when portal=staff enforces SSO handoff.
 	inviteRec := post("/v1/auth/accept-invitation", map[string]any{
-		"email": "invited.reviewer@lpu.in", "name": "Invited Reviewer",
+		"email": "invited.reviewer@lpu.in", "invite_code": "AB12CD34", "name": "Invited Reviewer",
 		"password": "StaffPassword123", "turnstile_token": "tok-invite",
 	})
 	if inviteRec.Code != http.StatusCreated {
